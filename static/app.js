@@ -7,7 +7,7 @@ document.addEventListener("pointerdown", () => { document.documentElement.datase
 document.addEventListener("keydown", (e) => {
   if (e.key === "Tab" || e.key.startsWith("Arrow")) document.documentElement.dataset.input = "keyboard";
 }, true);
-const NAME = { claude: "Claude", codex: "Codex" };
+const NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
 const WINDOW = { five_hour: "5 ч", seven_day: "неделя" };
 let me = null, models = null, current = null, stream = null, count = 0, running = false;
 // Тексты текущего ответа ИИ: кнопка «Копировать» под ответом берёт их все разом.
@@ -548,6 +548,7 @@ function showEmpty() {
   const descriptions = {
     claude: "Обсудить идею, разобраться в сложном или поработать с текстом.",
     codex: "Написать код, найти решение или поработать над проектом.",
+    agy: "Агент Google DeepMind: исследование, разработка, работа с файлами и субагенты.",
   };
   for (const engine of me.engines) {
     const b = el("button", "welcome-card");
@@ -2265,8 +2266,21 @@ const ACCESS = {
     ["multi_agent", "Вспомогательные агенты", "Разрешить Codex делить задачу между дополнительными агентами. Они расходуют ту же подписку и наследуют ограничения доступа."],
     ["all_chats", "Файлы других бесед", "Модель видит рабочие папки всех бесед пользователя. Без этого — только текущую беседу и общую память."],
   ],
+  agy: [
+    ["bash", "Запуск команд", "Команды в песочнице Antigravity: скрипты, сборка, распаковка архивов и конвертация файлов."],
+    ["write", "Изменение файлов", "Создавать и править файлы в files/. Без этого модель их только читает; черновики в корне рабочей папки остаются доступны."],
+    ["memory", "Изменение памяти", "Вести MEMORY.md: общую память пользователя и заметки беседы. Без этого модель память только читает."],
+    ["network", "Доступ к сайтам", "Сетевые разрешения Antigravity общие для команд в песочнице и чтения страниц."],
+    ["web", "Веб-поиск и браузер", "Встроенный поиск и инструменты браузера. Для чтения страниц нужен доступ к сайтам."],
+    ["skills", "Скиллы", "Опубликованные скиллы сайта: инструкции, скрипты и шаблоны. Встроенные скиллы Antigravity остаются доступными отдельно."],
+    ["multi_agent", "Вспомогательные агенты и рой", "Разрешить Antigravity запускать субагентов (subagents) и рой агентов (swarm) для параллельной работы."],
+    ["all_chats", "Файлы других бесед", "Модель видит рабочие папки всех бесед пользователя. Без этого — только текущую беседу и общую память."],
+  ],
 };
-const ACCESS_NOTE = { codex: "Списки доменов ограничивают интернет для команд. Они не ограничивают встроенный веб-поиск, приложения и MCP. Команды выполняются в песочнице без запроса дополнительных прав; наружу выходят только команды из опасной зоны." };
+const ACCESS_NOTE = {
+  codex: "Списки доменов ограничивают интернет для команд. Они не ограничивают встроенный веб-поиск, приложения и MCP. Команды выполняются в песочнице без запроса дополнительных прав; наружу выходят только команды из опасной зоны.",
+  agy: "Терминал Antigravity работает в песочнице. Разрешения на чтение сайтов определяют сетевой доступ песочницы.",
+};
 // Опасная зона: действия вне песочницы. Галочки нужны с Bash, без него неактивны.
 const ACCESS_DANGER = {
   claude: [
@@ -2281,6 +2295,13 @@ const ACCESS_DANGER = {
       "Все команды без песочницы и запросов подтверждения. Разрешены чтение и изменение файлов сервера и доступ к сети в пределах прав системного пользователя сервиса. Ограничения файлов, памяти, сети и списки команд ниже не действуют. Применяется со следующего запроса.", []],
     ["unsandboxed", "Команды вне песочницы",
       "Перечисленные команды выполняются на сервере напрямую, с правами его хозяина. Наружу выходит вызов, у которого разрешена каждая часть: «docker ps && docker images» — да, если разрешены обе, «docker ps && cat …» или «… | grep …» целиком остаются в песочнице. Команда совпадает и с дополнительными аргументами: «docker» — это и «docker run …». Звёздочки не поддерживаются.",
+      [["unsandboxed_commands", "Команды вне песочницы", "docker ps\nsystemctl --user status"]]],
+  ],
+  agy: [
+    ["full_access", "Полный доступ",
+      "Все команды без песочницы и запросов подтверждения. Разрешены чтение и изменение файлов сервера и доступ к сети в пределах прав системного пользователя сервиса. Ограничения файлов, памяти, сети и списки команд ниже не действуют. Применяется со следующего запроса.", []],
+    ["unsandboxed", "Команды вне песочницы",
+      "Перечисленные команды разрешается запускать вне песочницы Antigravity (правила unsandboxed) с правами пользователя сервиса. Команда совпадает по префиксу с любыми аргументами.",
       [["unsandboxed_commands", "Команды вне песочницы", "docker ps\nsystemctl --user status"]]],
   ],
 };
@@ -2341,6 +2362,36 @@ const ACCESS_MORE = {
       subOption(a, "commands", "Разрешение и запрет отдельных команд",
         "«git push» совпадает и с самой командой, и с любыми аргументами. Если список разрешённых не пуст, запускать можно только их; команды, которые лишь читают (ls, cat, grep), CLI разрешает всегда. Запрещённые нельзя никогда, в том числе внутри «a && b». Запрет — защита от случайности: ту же команду можно вызвать через python или sh, если они разрешены.",
         [["allowed_commands", "Разрешённые команды (пусто — все, кроме запрещённых)", "git status\npython"],
+         ["denied_commands", "Запрещённые команды", "rm\ngit push"]]),
+    ],
+  },
+  agy: {
+    network: (a) => [
+      subOption(a, "site_allow", "Белый список сайтов",
+        "Песочница получает доступ только к указанным доменам и их поддоменам. Пустой список закрывает доступ к сайтам.",
+        [["allowed_sites", "Разрешённые сайты", "docs.python.org\n*.wikipedia.org"]]),
+      subOption(a, "site_deny", "Чёрный список сайтов",
+        "Доступ к указанным доменам и их поддоменам закрыт.",
+        [["denied_sites", "Запрещённые сайты", "vk.com\n*.vk.com"]]),
+      el("p", "muted", "Адрес по одному на строку. В Antigravity правило example.com покрывает сам домен и его поддомены."),
+    ],
+    skills: (a) => {
+      const names = Object.keys(card.skills);
+      if (!names.length) return [el("p", "muted", "Скиллов на сайте нет: отметьте их в «Скиллы сайта».")];
+      const list = el("div", "skills");
+      for (const name of names) {
+        const option = el("div", "option");
+        option.append(checkbox(name, !a.skills_off.includes(name), (v) => {
+          a.skills_off = v ? a.skills_off.filter((x) => x !== name) : [...a.skills_off, name];
+        }), el("div", "muted", card.skills[name]));
+        list.append(option);
+      }
+      return [list, el("p", "muted", "Снятый скилл сайта Antigravity не получает; встроенные скиллы Antigravity этой настройкой не отключаются.")];
+    },
+    bash: (a) => [
+      subOption(a, "commands", "Разрешение и запрет отдельных команд",
+        "Правила command(...) в настройках Antigravity: совпадение по префиксу команды. Запрещённые команды блокируются всегда.",
+        [["allowed_commands", "Разрешённые команды (пусто — все, кроме запрещённых)", "git status\npython3"],
          ["denied_commands", "Запрещённые команды", "rm\ngit push"]]),
     ],
   },
@@ -2781,7 +2832,7 @@ async function loginEngine(engine) {
     if (authTab) authTab.location = login.url;
   } else authTab?.close();
   if (login.needs_code) {
-    const code = prompt("После входа Claude покажет код. Вставьте его сюда:");
+    const code = prompt(`После входа ${NAME[engine] || engine} покажет код. Вставьте его сюда:`);
     if (code) {
       try { await api(`/api/engines/${engine}/login/code`, { method: "POST", json: { code } }); }
       catch (err) { alert(err.message); return; }
@@ -2860,6 +2911,14 @@ function engineSettings(items) {
           link.rel = "noopener noreferrer";
           device.append(link);
         }
+        text.append(device);
+      } else if (details?.url) {
+        const device = el("div", "engine-device-auth");
+        const link = el("a", "", `Перейти на страницу входа ${NAME[item.engine] || item.name}`);
+        link.href = details.url;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+        device.append(link);
         text.append(device);
       }
       const resume = el("button", "", "Открыть вход");

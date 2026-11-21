@@ -34,6 +34,7 @@
   --error: #a8261b;
   --claude: #b4532f;
   --codex: #4146dc;
+  --agy: #0e7490;
   --on-engine: #ffffff;
   --engine: var(--ink);
   --sans: "Golos Text", system-ui, sans-serif;
@@ -44,12 +45,13 @@
   :root {
     --paper: #171b19; --sheet: #1d2220; --raised: #252b28; --soft: #2d3430; --line: #353d39;
     --ink: #e1e6e1; --muted: #949f98; --error: #f0a193;
-    --claude: #e38c6a; --codex: #9a9dff; --on-engine: #141816;
+    --claude: #e38c6a; --codex: #9a9dff; --agy: #5eead4; --on-engine: #141816;
     color-scheme: dark;
   }
 }
 [data-engine="claude"] { --engine: var(--claude); }
 [data-engine="codex"] { --engine: var(--codex); }
+[data-engine="agy"] { --engine: var(--agy); }
 /* В беседе ошибки, лимиты и предупреждения — в цвете её сети; красный — вне бесед. */
 #chat[data-engine] { --error: var(--engine); }
 

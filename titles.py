@@ -11,7 +11,7 @@ import usage
 
 MAX_LENGTH = 60
 TIMEOUT = 45
-MODELS = {"codex": "gpt-6-luna", "claude": "haiku"}
+MODELS = {"codex": "gpt-6-luna", "claude": "haiku", "agy": "gemini-3.8-flash"}
 INSTRUCTIONS = (
     "Придумай краткое, понятное название беседы по первому сообщению пользователя. "
     f"Название: не более {MAX_LENGTH} символов, желательно 3–7 слов, на языке сообщения. "
@@ -44,6 +44,21 @@ async def generate(uid, engine, message, on_proc):
                 args += ["-c", setting]
             args += core.codex_untrusted(cwd) + ["-"]
             env = core.model_env(CODEX_HOME=core.codex_service_home())
+        elif engine == "agy":
+            gemini = os.path.join(cwd, ".gemini")
+            core.init_agy_gemini(gemini)
+            catalog = core.agy_models()
+            selected = next((m for m in catalog if m["slug"] == model), catalog[0] if catalog else None)
+            if selected:
+                model = selected["slug"]
+                levels = selected["efforts"]
+                effort = "low" if "low" in levels else ""
+            else:
+                effort = "low"
+            args = [core.AGY_BIN, *core.agy_model_args(model, effort), "--output-format", "stream-json",
+                    "--disable-slash-commands", "--sandbox",
+                    "--log-file", os.path.join(cwd, "cli.log"), "--settings", json.dumps(core.agy_no_tools())]
+            env = core.agy_env(cwd)
         else:
             args = [core.CLAUDE_BIN, "-p", "--model", model, "--output-format", "stream-json",
                     "--verbose", "--no-session-persistence", "--safe-mode", "--tools", "",
@@ -51,7 +66,10 @@ async def generate(uid, engine, message, on_proc):
             env = core.model_env(CLAUDE_CONFIG_DIR=core.claude_home(uid),
                                  CLAUDE_CODE_DISABLE_CLAUDE_MDS="1", CLAUDE_CODE_DISABLE_AUTO_MEMORY="1")
         points, tokens, answer = [], [0, 0], []
-        started, base = time.time(), usage.global_snapshot()
+        base = usage.global_snapshot()
+        if engine == "agy":
+            base = await usage.agy_baseline(base)
+        started = time.time()
         proc = await asyncio.create_subprocess_exec(
             *args, stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE, cwd=cwd, env=env, start_new_session=True,
@@ -73,17 +91,31 @@ async def generate(uid, engine, message, on_proc):
                     tokens[0] += sum(u.get(k, 0) for k in
                                      ("input_tokens", "cache_creation_input_tokens", "cache_read_input_tokens"))
                     tokens[1] += u.get("output_tokens", 0)
+                if rec.get("event") == "result":
+                    res = rec.get("result") or {}
+                    u = res.get("usage") or {}
+                    counted = core.agy_tokens(u)
+                    tokens[0] += counted["in"]
+                    tokens[1] += counted["out"]
+                    fatal = fatal or res.get("status") in ("ERROR", "FATAL") or bool(res.get("error"))
+                    if not answer and res.get("response") and not fatal:
+                        answer.append(res["response"])
                 fatal = fatal or kind == "turn.failed" or (kind == "result" and rec.get("is_error"))
-                parsed = core.codex_events(rec) if engine == "codex" else core.claude_events(rec)
+                parsed = (core.codex_events(rec) if engine == "codex"
+                          else core.agy_events(rec) if engine == "agy" else core.claude_events(rec))
                 answer.extend(e["text"] for e in parsed if e["kind"] == "text")
                 if kind == "result" and not answer and rec.get("result") and not rec.get("is_error"):
                     answer.append(rec["result"])
             if proc.returncode or fatal:
                 raise RuntimeError("Не удалось получить название беседы")
-            return clean_title(" ".join(answer))
+            return clean_title(("" if engine == "agy" else " ").join(answer))
         finally:
             core.stop(proc)
             await proc.wait()
+            if engine == "agy" and tokens != [0, 0]:
+                points.extend(await usage.agy_points())
             usage.charge(uid, engine, points, started, tokens, base)
             if engine == "claude":
                 core.claude_home(uid)  # вернуть обновлённый токен подписки
+            elif engine == "agy":
+                core.init_agy_gemini(os.path.join(cwd, ".gemini"))

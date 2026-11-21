@@ -111,19 +111,38 @@ class Titles(unittest.TestCase):
     def test_cli_uses_light_models_and_no_existing_session(self):
         for engine in core.ENGINES:
             record = ({"type": "item.completed", "item": {"type": "agent_message", "text": "Настройка"}}
-                      if engine == "codex" else {"type": "result", "result": "Настройка", "usage": {"output_tokens": 4}})
+                      if engine == "codex"
+                      else {"event": "result", "result": {"status": "SUCCESS", "response": "Настройка",
+                                                          "usage": {"input_tokens": 5, "output_tokens": 4}}}
+                      if engine == "agy"
+                      else {"type": "result", "result": "Настройка", "usage": {"output_tokens": 4}})
+            records = [record]
+            if engine == "agy":
+                records[:0] = [{"event": "step_update", "step_update": {
+                    "state": "ACTIVE", "step_type": "agent_response", "text_delta": text
+                }} for text in ("На", "стройка")]
             proc = Mock(returncode=0, wait=AsyncMock())
-            proc.communicate = AsyncMock(return_value=(json.dumps(record).encode(), b""))
+            proc.communicate = AsyncMock(return_value=(
+                "\n".join(json.dumps(item) for item in records).encode(), b""))
             spawn, attached = AsyncMock(return_value=proc), Mock()
             with patch.object(core.asyncio, "create_subprocess_exec", spawn), \
-                    patch.object(titles.usage, "charge") as charge:
+                    patch.object(titles.usage, "charge") as charge, \
+                    patch.object(titles.usage, "agy_points", AsyncMock(return_value=[])), \
+                    patch.object(core, "_sync_agy_host_creds"):
                 title = asyncio.run(titles.generate(self.uid, engine, "Запрос", attached))
             self.assertEqual(title, "Настройка")
             args = spawn.call_args.args
             self.assertIn(titles.MODELS[engine], args)
             self.assertNotIn("--resume", args)
-            self.assertIn("--ephemeral" if engine == "codex" else "--no-session-persistence", args)
-            self.assertIn("features.shell_tool=false" if engine == "codex" else "--safe-mode", args)
+            self.assertNotIn("--conversation", args)
+            if engine == "agy":
+                kwargs = spawn.call_args.kwargs
+                self.assertEqual(kwargs["env"]["HOME"], kwargs["cwd"])
+            else:
+                self.assertIn("--ephemeral" if engine == "codex" else "--no-session-persistence", args)
+            self.assertIn("features.shell_tool=false" if engine == "codex"
+                          else "--sandbox" if engine == "agy"
+                          else "--safe-mode", args)
             attached.assert_called_once_with(proc)
             payload = proc.communicate.call_args.args[0].decode()
             self.assertIn("60", payload)

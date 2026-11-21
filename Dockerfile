@@ -11,7 +11,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     && rm -rf /var/lib/apt/lists/* \
     && groupadd --gid "$NEXUS_GID" nexus \
     && useradd --uid "$NEXUS_UID" --gid "$NEXUS_GID" --create-home --shell /bin/bash nexus \
-    && mkdir -p /data /home/nexus/.claude /home/nexus/.codex /home/nexus/.local/bin \
+    && mkdir -p /data /home/nexus/.claude /home/nexus/.codex /home/nexus/.gemini /home/nexus/.local/bin \
     && chown -R nexus:nexus /data /home/nexus
 
 ENV HOME=/home/nexus \

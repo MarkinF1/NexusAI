@@ -227,7 +227,10 @@ async def retry(uid, meta, text=None, channel="web"):
     boundary = max((i for i, e in enumerate(past[:at]) if e.get("kind") == "engine_changed"), default=-1)
     if meta.get("handoff") and not any(e.get("kind") == "user" for e in past[boundary + 1:at]):
         meta["handoff"]["pending"] = True
-    rewind = core.rewind(uid, meta, asked["text"])
+    try:
+        rewind = core.rewind(uid, meta, asked["text"])
+    except RuntimeError as exc:
+        raise Refused(409, str(exc)) from exc
     core.append_history(uid, meta["id"], {"kind": "retry", "ts": time.time()})
     return await start(uid, meta, text, data, list(asked.get("files") or []), images, channel,
                        paths=paths, rewind=rewind)
@@ -286,6 +289,9 @@ async def work(uid, meta, prompt, images, job, data, channel="web"):
             core.save_chat(uid, meta)
             # Отдельный запрос уже учтён: основной ответ начинает свой замер расхода.
             started, base = time.time(), usage.global_snapshot()
+        if engine == "agy" and not job.stopped:
+            base = await usage.agy_baseline(base)
+            started = time.time()
         if job.stopped:
             raise RuntimeError("Остановлено")
         limited = usage.check(uid, engine, data)
@@ -314,6 +320,8 @@ async def work(uid, meta, prompt, images, job, data, channel="web"):
         try:
             if engine == "codex":
                 points += core.codex_limits(uid, meta["sid"], started)
+            elif engine == "agy" and (ok or tokens != [0, 0]):
+                points += await usage.agy_points()
             usage.charge(uid, engine, points, started, tokens, base)
         except Exception:
             log.exception("usage failed")

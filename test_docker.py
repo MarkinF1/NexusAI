@@ -40,6 +40,7 @@ class ContainerTests(unittest.TestCase):
                 entry.preflight()
                 self.assertTrue((root / "home/.claude").is_dir())
                 self.assertTrue((root / "home/.codex").is_dir())
+                self.assertTrue((root / "home/.gemini").is_dir())
                 command = run.call_args.args[0]
                 for flag in ("--unshare-user", "--unshare-net", "--unshare-pid", "--ro-bind"):
                     self.assertIn(flag, command)
@@ -122,6 +123,10 @@ bash "$CHECK_SCRIPT" "$@"'''
             self.assertEqual(result.returncode, 0, result.stderr)
             calls = (root / "calls").read_text()
             self.assertIn("-f compose.yaml -f compose.auth.yaml down", calls)
+            result = invoke("--auth", "--agy-auth", "stop")
+            self.assertEqual(result.returncode, 0, result.stderr)
+            calls = (root / "calls").read_text()
+            self.assertIn("-f compose.yaml -f compose.auth.yaml -f compose.agy-auth.yaml down", calls)
             self.assertNotIn("down -v", calls)
             self.assertEqual((root / ".env.docker").read_text(), original)
             self.assertEqual(invoke("invalid").returncode, 2)

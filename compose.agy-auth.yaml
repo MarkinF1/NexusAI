@@ -1,0 +1,9 @@
+# Optional bind for an existing Antigravity profile.
+services:
+  nexus:
+    volumes:
+      - type: bind
+        source: ${NEXUS_GEMINI_DIR:?Set NEXUS_GEMINI_DIR in .env.docker}
+        target: /home/nexus/.gemini
+        bind:
+          create_host_path: false

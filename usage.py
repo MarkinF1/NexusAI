@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import threading
 import time
 
 import core
@@ -110,16 +111,72 @@ def fetch_codex():
     return found
 
 
-FETCH = {"codex": fetch_codex}
+async def _agy_usage(timeout=20):
+    """Чтение квот через встроенную команду /usage в print-режиме, без запуска модели."""
+    if not core.installed("agy"):
+        return {}
+    home = core.agy_service_home()
+    proc = await asyncio.create_subprocess_exec(
+        core.AGY_BIN, "-p", "/usage", "--output-format", "json",
+        "--log-file", os.path.join(home, "cli.log"),
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.PIPE,
+        stderr=asyncio.subprocess.DEVNULL, cwd=core.HERE,
+        env=core.agy_env(home),
+        start_new_session=True, limit=core.LINE_LIMIT)
+    try:
+        output, _ = await asyncio.wait_for(proc.communicate(), timeout)
+    finally:
+        core.stop(proc)
+        await proc.wait()
+    if proc.returncode:
+        raise RuntimeError("Antigravity не смог прочитать лимиты через /usage")
+    for line in reversed(output.splitlines()):
+        try:
+            result = json.loads(line)
+        except ValueError:
+            continue
+        if isinstance(result, dict) and (result.get("command") or {}).get("name") in ("usage", "quota"):
+            return result
+    raise RuntimeError("Antigravity не вернул JSON лимитов")
+
+
+def fetch_agy():
+    return {event["window"]: (event["percent"], event["resets_at"])
+            for event in core.agy_limits(asyncio.run(_agy_usage()))}
+
+
+async def agy_points():
+    try:
+        return list(core.agy_limits(await _agy_usage()))
+    except (OSError, RuntimeError, TimeoutError) as exc:
+        log.debug("usage agy: %s", exc)
+        return []
+
+
+FETCH = {"codex": fetch_codex, "agy": fetch_agy}
 failing = set()
+_write_lock = threading.Lock()
 
 
 def store(engine, found):
-    snapshot = _load(global_path())
-    shared = snapshot.setdefault(engine, {})
-    for window, (percent, resets) in found.items():
-        shared[window] = {"percent": percent, "resets_at": resets, "seen": time.time()}
-    _save(global_path(), snapshot)
+    with _write_lock:
+        snapshot = _load(global_path())
+        shared = snapshot.setdefault(engine, {})
+        for window, (percent, resets) in found.items():
+            shared[window] = {"percent": percent, "resets_at": resets, "seen": time.time()}
+        _save(global_path(), snapshot)
+
+
+async def agy_baseline(base):
+    now = time.time()
+    if any(now - point["seen"] < FRESH and point["resets_at"] > now
+           for point in base.get("agy", {}).values()):
+        return base
+    found = {event["window"]: (event["percent"], event["resets_at"]) for event in await agy_points()}
+    if found:
+        store("agy", found)
+        return global_snapshot()
+    return base
 
 
 def refresh(engine):
@@ -187,13 +244,14 @@ def tally(uid, engine, points, started, base=None):
 
 
 def charge(uid, engine, points, started, tokens=(0, 0), base=None):
-    mine, snapshot = tally(uid, engine, points, started, base)
-    totals = mine[engine].setdefault("tokens", {"in": 0, "out": 0})
-    totals["in"] += tokens[0]
-    totals["out"] += tokens[1]
-    _save(user_path(uid), mine)
-    if points:
-        _save(global_path(), snapshot)
+    with _write_lock:
+        mine, snapshot = tally(uid, engine, points, started, base)
+        totals = mine[engine].setdefault("tokens", {"in": 0, "out": 0})
+        totals["in"] += tokens[0]
+        totals["out"] += tokens[1]
+        _save(user_path(uid), mine)
+        if points:
+            _save(global_path(), snapshot)
 
 
 def spent(mine, engine):
@@ -271,7 +329,7 @@ def disk(uid):
     ponytail: обход на каждый запрос; кэшировать, если папки станут большими.
     """
     sizes, seen = {}, set()
-    for part in ("claude", "codex-home", "chats", "data"):
+    for part in ("claude", "codex-home", "agy", "chats", "data"):
         total = 0
         for current, _, names in os.walk(os.path.join(core.user_dir(uid), part)):
             for name in names:

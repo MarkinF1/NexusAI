@@ -128,6 +128,23 @@ class Events(unittest.TestCase):
         self.assertEqual([e["kind"] for e in events], ["text", "tool", "tool"])
         self.assertEqual(events[2]["input"], "a.txt")
 
+    def test_agy(self):
+        steps = [{"state": "ACTIVE", "step_type": "tool", "tool_name": "run_command",
+                  "tool_info": {"name": "run_command", "parameters": {"CommandLine": "ls -la"}}},
+                 {"state": "DONE", "step_type": "tool", "tool_name": "run_command",
+                  "tool_info": {"name": "run_command", "parameters": {"CommandLine": "ls -la"}}},
+                 {"state": "DONE", "step_type": "agent_response", "text_delta": "Готово"},
+                 {"state": "DONE", "step_type": "checkpoint", "usage": {"total_tokens": 4200}}]
+        events = [e for s in steps for e in core.agy_events({"event": "step_update", "step_update": s})]
+        self.assertEqual(events, [{"kind": "tool", "name": "run_command", "input": "ls -la"},
+                                  {"kind": "text", "text": "Готово"},
+                                  {"kind": "compacted", "tokens": 4200, "auto": False}])
+        limits = list(core.agy_limits({"command": {"name": "usage", "data": {"groups": [{"buckets": [
+            {"window": "5h", "remaining_fraction": 0.75, "reset_time": "2099-01-01T00:00:00Z"},
+            {"window": "weekly", "remaining_fraction": 0.4, "reset_time": "2099-01-07T00:00:00Z"}]}]}}}))
+        self.assertEqual([(x["window"], x["percent"]) for x in limits],
+                         [("five_hour", 25.0), ("seven_day", 60.0)])
+
 
 class Run(unittest.TestCase):
     def setUp(self):
@@ -141,6 +158,35 @@ class Run(unittest.TestCase):
         self.assertIn({"kind": "limits", "window": "five_hour", "percent": 12.0,
                        "resets_at": 4102444800}, events)
         self.assertIn({"kind": "tokens", "in": 10, "out": 5}, events)
+
+    def test_agy_resume_and_compaction_charge_only_current_steps(self):
+        executable = pathlib.Path(TMP) / "fake-agy"
+        executable.write_text(f"""#!{sys.executable}
+import sys, json
+compact = '--print' in sys.argv
+if compact:
+    assert sys.argv[sys.argv.index('--print') + 1] == '/compact'
+assert sys.argv[sys.argv.index('--conversation') + 1] == 'existing'
+print(json.dumps({{"event": "init", "conversation_id": "existing"}}))
+step = {{"state": "DONE", "step_type": "checkpoint" if compact else "agent_response",
+        "usage": {{"input_tokens": 3, "cache_read_tokens": 1, "output_tokens": 5,
+                   "thinking_tokens": 2, "total_tokens": 8}}}}
+if not compact:
+    step["text_delta"] = "Привет"
+print(json.dumps({{"event": "step_update", "step_update": step}}))
+print(json.dumps({{"event": "result", "result": {{"status": "SUCCESS",
+    "usage": {{"input_tokens": 1000, "output_tokens": 300}}}}}}))
+""")
+        executable.chmod(0o755)
+        meta = {**self.meta, "engine": "agy", "model": "gemini-3.8-flash", "sid": "existing"}
+        with unittest.mock.patch.object(core, "AGY_BIN", str(executable)), \
+                unittest.mock.patch.object(core, "_sync_agy_host_creds"):
+            output = asyncio.run(collect(core.run(1, meta, "Привет", ACCESS["agy"])))
+            self.assertEqual(output, [{"kind": "tokens", "in": 4, "out": 5},
+                                      {"kind": "text", "text": "Привет"}])
+            compact = asyncio.run(collect(core.run(1, meta, "/compact", ACCESS["agy"], raw=True)))
+            self.assertEqual(compact, [{"kind": "tokens", "in": 4, "out": 5},
+                                       {"kind": "compacted", "tokens": 8, "auto": False}])
 
     def test_stop(self):
         os.environ["FAKE_MODE"] = "hang"
@@ -954,6 +1000,34 @@ class Retry(unittest.TestCase):
         self.assertIsNone(core.rewind(47, meta, "раз"))
         self.assertEqual(meta["sid"], "")  # первый ход — новая сессия
 
+    def test_agy_rewind(self):
+        import sqlite3
+        meta = core.save_chat(49, {**core.create_chat(49, "agy", "gemini-4-hydrogen"), "sid": "agy-sid-1"})
+        app_data = os.path.join(core.agy_home(49), ".gemini", "antigravity-cli")
+        logs = os.path.join(app_data, "brain", "agy-sid-1", ".system_generated", "logs")
+        os.makedirs(logs, exist_ok=True)
+        os.makedirs(os.path.join(app_data, "conversations"), exist_ok=True)
+        transcript = os.path.join(logs, "transcript.jsonl")
+        lines = [{"step_index": 0, "type": "USER_INPUT", "content": "первый\n\n[папка]"},
+                 {"step_index": 1, "type": "PLANNER_RESPONSE", "content": "ответ 1"},
+                 {"step_index": 2, "type": "USER_INPUT",
+                  "content": "<USER_REQUEST>\nвторой\n\n[папка]\n</USER_REQUEST>"},
+                 {"step_index": 3, "type": "PLANNER_RESPONSE", "content": "ответ 2"}]
+        with open(transcript, "w") as f:
+            f.write("".join(json.dumps(r, ensure_ascii=False) + "\n" for r in lines))
+        db = os.path.join(app_data, "conversations", "agy-sid-1.db")
+        with contextlib.closing(sqlite3.connect(db)) as conn, conn:
+            conn.execute("CREATE TABLE steps (idx INTEGER PRIMARY KEY, step_type TEXT)")
+            conn.executemany("INSERT INTO steps VALUES (?, ?)", [(0, "USER_INPUT"), (1, "RESP"), (2, "USER_INPUT"), (3, "RESP")])
+        self.assertIsNone(core.rewind(49, meta, "третий"))
+        self.assertEqual(len(open(transcript).readlines()), 4)
+        self.assertIsNone(core.rewind(49, meta, "второй"))
+        self.assertEqual(len(open(transcript).readlines()), 2)
+        with contextlib.closing(sqlite3.connect(db)) as conn:
+            self.assertEqual([r[0] for r in conn.execute("SELECT idx FROM steps ORDER BY idx")], [0, 1])
+        self.assertIsNone(core.rewind(49, meta, "первый"))
+        self.assertEqual(meta["sid"], "")
+
     def test_retry_flow(self):
         owner = {"id": 48, "is_admin": False}
         meta = core.create_chat(48, "claude", "sonnet")
@@ -1022,6 +1096,20 @@ class Access(unittest.TestCase):
 class Engines(unittest.TestCase):
     def tearDown(self):
         core._engine_states.clear()
+        core._agy_catalog = []
+
+    def test_agy_catalog_uses_variants_reported_by_the_cli(self):
+        catalog = core.agy_catalog(
+            "Diagnostic\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
+            "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"
+            "claude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\n"
+        )
+        self.assertEqual([(m["slug"], m["efforts"]) for m in catalog],
+                         [("gemini-3.8-flash", ["high", "low"]),
+                          ("claude-opus-4-6-thinking", [])])
+        with unittest.mock.patch.object(core, "agy_models", return_value=catalog):
+            self.assertEqual(core.agy_model_args("gemini-3.8-flash", "low"),
+                             ["--model", "gemini-3.8-flash-low"])
 
     def test_newest_codex_binary_wins_over_configured_old_version(self):
         old = os.path.join(TMP, "codex-old")
@@ -1034,14 +1122,16 @@ class Engines(unittest.TestCase):
 
     def test_checks_install_login_answer_and_limits(self):
         replies = {("claude", False): (0, "logged in"), ("claude", True): (0, "OK"),
-                   ("codex", False): (0, "Logged in"), ("codex", True): (1, "usage limit exceeded")}
+                   ("codex", False): (0, "Logged in"), ("codex", True): (1, "usage limit exceeded"),
+                   ("agy", False): (0, "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)"), ("agy", True): (0, "OK")}
         with unittest.mock.patch.object(core, "installed", return_value=True), \
                 unittest.mock.patch.object(core, "_run_check", side_effect=lambda engine, probe=False: replies[engine, probe]):
             core.refresh_engines()
-        self.assertEqual(core.engines(), ["claude", "codex"])
+        self.assertEqual(core.engines(), ["claude", "codex", "agy"])
         states = {item["engine"]: item for item in core.engine_statuses()}
         self.assertEqual(states["claude"]["state"], "available")
         self.assertEqual(states["codex"]["state"], "limited")
+        self.assertEqual(states["agy"]["state"], "available")
 
         with unittest.mock.patch.object(core, "installed", side_effect=lambda engine: engine == "claude"), \
                 unittest.mock.patch.object(core, "_run_check", return_value=(1, "not logged in")):
@@ -1049,6 +1139,7 @@ class Engines(unittest.TestCase):
         states = {item["engine"]: item for item in core.engine_statuses()}
         self.assertEqual((states["claude"]["state"], states["claude"]["login"]), ("login", True))
         self.assertEqual((states["codex"]["state"], states["codex"]["installed"]), ("missing", False))
+        self.assertEqual((states["agy"]["state"], states["agy"]["installed"]), ("missing", False))
         self.assertEqual(core.engines(), [])
 
     def test_codex_catalog_matches_cli_version(self):
@@ -1365,13 +1456,58 @@ class Permissions(unittest.TestCase):
             with self.assertRaises(ValueError):
                 users.clean({"access": {"codex": {"unsandboxed_commands": [bad]}}})
 
+    def test_agy_permissions_and_skills(self):
+        self.addCleanup(shutil.rmtree, core.PLUGIN, True)
+        meta = {**self.meta, "engine": "agy", "model": "gemini-4-hydrogen", "effort": "high", "sid": "conv-1"}
+        with unittest.mock.patch.object(core, "AGY_BIN", "agy"), \
+                unittest.mock.patch.object(core, "_sync_agy_host_creds"):
+            args = core.agy_args(3, meta, self.cwd, [], ACCESS["agy"])
+            conf = json.loads(args[args.index("--settings") + 1])
+            self.assertIn("--sandbox", args)
+            self.assertEqual(args[args.index("--conversation") + 1], "conv-1")
+            self.assertEqual(args[args.index("--effort") + 1], "high")
+            self.assertTrue(conf["enableTerminalSandbox"])
+            self.assertEqual(conf["toolPermission"], "proceed-in-sandbox")
+            self.assertNotIn("command(*)", conf["permissions"]["allow"])
+            self.assertIn("read_url(*)", conf["permissions"]["allow"])
+            self.assertIn("unsandboxed(*)", conf["permissions"]["deny"])
+            # Ограниченный режим: без команд, записи, веба и субагентов.
+            args_off = core.agy_args(3, meta, self.cwd, [], {
+                **ACCESS["agy"], "bash": False, "write": False, "memory": False,
+                "network": False, "web": False, "multi_agent": False, "all_chats": False})
+            conf_off = json.loads(args_off[args_off.index("--settings") + 1])
+            self.assertIn("command(*)", conf_off["permissions"]["deny"])
+            self.assertIn("read_url(*)", conf_off["permissions"]["deny"])
+            self.assertNotIn("read_url(*)", conf_off["permissions"]["allow"])
+            self.assertIn("write_file(*)", conf_off["permissions"]["deny"])
+            self.assertIn("custom(search_web)", conf_off["permissions"]["deny"])
+            self.assertIn("custom(invoke_subagent)", conf_off["permissions"]["deny"])
+            # Полный доступ.
+            args_full = core.agy_args(3, meta, self.cwd, [], {**ACCESS["agy"], "full_access": True, "bash": False})
+            conf_full = json.loads(args_full[args_full.index("--settings") + 1])
+            self.assertIn("--dangerously-skip-permissions", args_full)
+            self.assertFalse(conf_full["enableTerminalSandbox"])
+            self.assertEqual(conf_full["toolPermission"], "always-proceed")
+            # Скиллы сайта подключаются ссылками в .gemini/config/skills.
+            folder = os.path.join(core.PLUGIN, "skills", "docx")
+            os.makedirs(folder, exist_ok=True)
+            with open(os.path.join(folder, "SKILL.md"), "w") as f:
+                f.write("---\nname: docx\ndescription: docx\n---\n")
+            args_with_skill = core.agy_args(3, meta, self.cwd, [], {**ACCESS["agy"], "skills": True})
+            self.assertIn("--disable-slash-commands", args_with_skill)
+            link = os.path.join(core.agy_home(3), ".gemini", "config", "skills", "docx")
+            self.assertTrue(os.path.islink(link))
+            core.agy_args(3, meta, self.cwd, [], {**ACCESS["agy"], "skills": False})
+            self.assertFalse(os.path.lexists(link))
+
 
 class Settings(unittest.TestCase):
     def test_available(self):
         data = users.clean({"engines": {"claude": {"models": {
             "opus": {"on": False}, "sonnet": {"on": True, "efforts": ["low", "medium"]},
             "haiku": {"on": True, "efforts": []}}}}})
-        with unittest.mock.patch.object(core, "CODEX_BIN", None):
+        with unittest.mock.patch.object(core, "CODEX_BIN", None), \
+                unittest.mock.patch.object(core, "AGY_BIN", None):
             avail = users.available(data)
         self.assertEqual([m["slug"] for m in avail["claude"]], ["sonnet"])  # opus выкл, у haiku нет уровней
         sonnet = avail["claude"][0]

@@ -17,6 +17,7 @@ import urllib.error
 import urllib.request
 
 HERE = Path(__file__).resolve().parents[1]
+ENGINES = ("claude", "codex", "agy")
 
 
 def main():
@@ -34,7 +35,7 @@ def main():
                "-f", "compose.yaml"]
 
     def compose(*args, input=None, auth=False):
-        base = command + (["-f", "compose.auth.yaml"] if auth else [])
+        base = command + (["-f", "compose.auth.yaml", "-f", "compose.agy-auth.yaml"] if auth else [])
         result = subprocess.run([*base, *args], cwd=HERE, env=env, input=input,
                                 capture_output=True, text=True, timeout=300)
         if result.returncode:
@@ -49,16 +50,24 @@ def main():
                 (root / name).mkdir()
             (root / "claude/.credentials.json").write_text("dummy-not-a-token")
             (root / "codex/auth.json").write_text("dummy-not-a-token")
-            env.update(NEXUS_CLAUDE_DIR=str(root / "claude"), NEXUS_CODEX_DIR=str(root / "codex"))
+            agy_token = root / "gemini/antigravity-cli/antigravity-oauth-token"
+            agy_token.parent.mkdir(parents=True)
+            agy_token.write_text("dummy-not-a-token")
+            env.update(NEXUS_CLAUDE_DIR=str(root / "claude"), NEXUS_CODEX_DIR=str(root / "codex"),
+                       NEXUS_GEMINI_DIR=str(root / "gemini"))
             # Uses the host UID/GID for dummy bind mounts; image default is 1000.
             compose("run", "--rm", "-T", "--user", f"{os.getuid()}:{os.getgid()}", "nexus", "python", "-c",
                     "from pathlib import Path; "
                     "p=Path.home()/'.claude/.credentials.json'; "
                     "assert p.read_text()=='dummy-not-a-token'; "
                     "q=p.with_suffix('.new'); q.write_text('dummy-refreshed'); q.replace(p); "
-                    "assert (Path.home()/'.codex/auth.json').read_text()=='dummy-not-a-token'",
+                    "assert (Path.home()/'.codex/auth.json').read_text()=='dummy-not-a-token'; "
+                    "p=Path.home()/'.gemini/antigravity-cli/antigravity-oauth-token'; "
+                    "assert p.read_text()=='dummy-not-a-token'; "
+                    "q=p.with_suffix('.new'); q.write_text('dummy-refreshed'); q.replace(p)",
                     auth=True)
             assert (root / "claude/.credentials.json").read_text() == "dummy-refreshed"
+            assert agy_token.read_text() == "dummy-refreshed"
         compose("run", "--rm", "-T", "nexus", "python", "-c",
                 "import sys; sys.path.insert(0, '/app/docker'); import entrypoint; entrypoint.preflight()")
         compose("run", "--rm", "-T", "nexus", "python", "-c",
@@ -102,12 +111,12 @@ def main():
             assert json.load(response)["is_admin"]
         with opener.open(url + "/api/engines") as response:
             engines = json.load(response)
-            assert "claude" in str(engines) and "codex" in str(engines)
+            assert {item["engine"] for item in engines} == set(ENGINES)
         if args.install:
-            for engine in ("claude", "codex"):
+            for engine in ENGINES:
                 with opener.open(urllib.request.Request(url + f"/api/engines/{engine}/install", data=b"")) as response:
                     assert json.load(response)["running"]
-            remaining = {"claude", "codex"}
+            remaining = set(ENGINES)
             deadline = time.monotonic() + 900
             phases = {}
             while remaining and time.monotonic() < deadline:
@@ -125,7 +134,7 @@ def main():
             with opener.open(url + "/api/engines") as response:
                 for state in json.load(response):
                     assert state["installed"] and state["state"] == "login", state
-            print("PASS: official installers through admin API; both CLIs installed and need login", flush=True)
+            print("PASS: official installers through admin API; all CLIs installed and need login", flush=True)
         compose("up", "-d", "--no-build", "--force-recreate", "--wait", "--wait-timeout", "180")
         compose("exec", "-T", "nexus", "python", "-c",
                 "from pathlib import Path; "
@@ -139,7 +148,8 @@ def main():
         if args.install:
             with opener.open(url + "/api/engines") as response:
                 assert all(state["installed"] for state in json.load(response))
-            compose("exec", "-T", "nexus", "sh", "-c", "claude --version && codex --version")
+            for engine in ENGINES:
+                compose("exec", "-T", "nexus", engine, "--version")
     finally:
         compose("down", "--volumes", "--remove-orphans")
         print("Removed disposable test containers, network and volumes: " + project)

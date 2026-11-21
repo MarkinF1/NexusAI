@@ -84,6 +84,11 @@ def codex_catalog():
     return [("", "Первая в каталоге Codex")] + [(m["slug"], m["name"]) for m in core.codex_models()]
 
 
+def agy_catalog():
+    import core
+    return [("", "Первая в каталоге Antigravity")] + [(m["slug"], m["name"]) for m in core.agy_models()]
+
+
 CLAUDE_MODEL = Parameter(
     "claude_model", "Модель Claude по умолчанию", "С какой моделью создаются новые беседы Claude.",
     "sonnet", ("NEXUS_MODEL",), ("opus", "sonnet", "haiku"), aliases=("model",))
@@ -91,8 +96,12 @@ CODEX_MODEL = Parameter(
     "codex_model", "Модель Codex по умолчанию",
     "С какой моделью создаются новые беседы Codex. Список — из каталога самого Codex.",
     "", ("NEXUS_CODEX_MODEL",), options=codex_catalog)
+AGY_MODEL = Parameter(
+    "agy_model", "Модель Antigravity по умолчанию",
+    "С какой моделью создаются новые беседы Antigravity.",
+    "", ("NEXUS_AGY_MODEL",), options=agy_catalog)
 # Модель по умолчанию для новой беседы каждой сети.
-DEFAULT_MODEL = {"claude": CLAUDE_MODEL, "codex": CODEX_MODEL}
+DEFAULT_MODEL = {"claude": CLAUDE_MODEL, "codex": CODEX_MODEL, "agy": AGY_MODEL}
 TIMEOUT = Parameter(
     "timeout", "Предел одного ответа, секунд",
     "Сколько может идти один ответ, прежде чем сайт его остановит. Обычно ответ останавливают "
@@ -126,7 +135,7 @@ UPDATE_WAIT = Parameter(
     1800, ("NEXUS_UPDATE_WAIT",))
 
 # Порядок — порядок полей в форме.
-PARAMETERS = (CLAUDE_MODEL, CODEX_MODEL, TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
+PARAMETERS = (CLAUDE_MODEL, CODEX_MODEL, AGY_MODEL, TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
 BY_NAME = {p.name: p for p in PARAMETERS}
 
 _values = {}

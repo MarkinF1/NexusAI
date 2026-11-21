@@ -14,10 +14,15 @@ if [[ ! -f $config ]]; then
   echo "Создан $config. По умолчанию используется 127.0.0.1:8081 и отдельные Docker-тома."
 fi
 compose=(docker compose --env-file "$config" -f compose.yaml)
-if [[ ${1:-} == --auth ]]; then
-  compose+=(-f compose.auth.yaml)
+# Auth overlays can be combined or used independently.
+while [[ ${1:-} == --auth || ${1:-} == --agy-auth ]]; do
+  if [[ $1 == --auth ]]; then
+    compose+=(-f compose.auth.yaml)
+  else
+    compose+=(-f compose.agy-auth.yaml)
+  fi
   shift
-fi
+done
 action=${1:-start}
 if (( $# > 1 )); then
   echo 'Ожидалась одна команда. См. ./docker.sh help.' >&2
@@ -43,5 +48,5 @@ case "$action" in
   logs) "${compose[@]}" logs --tail 100 -f nexus ;;
   status) "${compose[@]}" ps ;;
   shell) "${compose[@]}" exec nexus bash ;;
-  *) echo 'Использование: ./docker.sh [--auth] {start|setup|update|restart|stop|logs|status|shell}' >&2; exit 2 ;;
+  *) echo 'Использование: ./docker.sh [--auth] [--agy-auth] {start|setup|update|restart|stop|logs|status|shell}' >&2; exit 2 ;;
 esac

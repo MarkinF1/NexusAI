@@ -26,11 +26,11 @@ def preflight():
     if os.getuid() == 0:
         raise SystemExit("NexusAI должен запускаться от непривилегированного пользователя.")
     for path in (Path(os.environ.get("NEXUS_DATA", "/data")), Path.home(),
-                 Path.home() / ".claude", Path.home() / ".codex"):
+                 Path.home() / ".claude", Path.home() / ".codex", Path.home() / ".gemini"):
         path.mkdir(parents=True, exist_ok=True)
         if not os.access(path, os.R_OK | os.W_OK | os.X_OK):
             raise SystemExit(f"Нет доступа к {path}. Проверьте UID/GID и права подключённой папки.")
-    # Test the namespaces actually needed by both CLI sandboxes, not just bwrap --version.
+    # Test the namespaces actually needed by the CLI sandboxes, not just bwrap --version.
     result = subprocess.run([
         "bwrap", "--unshare-user", "--unshare-pid", "--unshare-net", "--new-session",
         "--die-with-parent", "--ro-bind", "/", "/", "--proc", "/proc", "--dev", "/dev",

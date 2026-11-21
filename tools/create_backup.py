@@ -68,6 +68,14 @@ def excluded(parts):
             return True
         if parts[2] == "codex-home":
             return parts[3] in {"auth.json", "tmp", "cache", "log", "shell_snapshots"} or parts[3].startswith("logs_") and ".sqlite" in parts[3]
+        if parts[2] == "agy":
+            return parts[3] == "tmp" or (
+                parts[3] == ".gemini" and (
+                    (len(parts) >= 5 and parts[4] == "jetski-standalone-oauth-token")
+                    or (len(parts) >= 6 and parts[4] == "antigravity-cli"
+                        and parts[5] in {"antigravity-oauth-token", "cache", "log"})
+                )
+            )
     return False
 
 

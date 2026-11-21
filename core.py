@@ -1,4 +1,4 @@
-"""Ядро: папки пользователей, беседы и запуск claude/codex со стримингом событий."""
+"""Ядро: папки пользователей, беседы и запуск CLI со стримингом событий."""
 import asyncio
 import base64
 import contextlib
@@ -12,6 +12,7 @@ import signal
 import sqlite3
 import stat
 import subprocess
+import tempfile
 import threading
 import time
 import uuid
@@ -26,6 +27,10 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 DATA = os.path.abspath(os.environ.get("NEXUS_DATA", os.path.join(HERE, "data")))
 HOST_CREDS = os.path.expanduser("~/.claude/.credentials.json")
 CODEX_HOST_AUTH = os.path.expanduser("~/.codex/auth.json")
+AGY_HOST_CREDS = os.path.expanduser("~/.gemini/antigravity-cli/antigravity-oauth-token")
+AGY_STANDALONE_CREDS = os.path.expanduser("~/.gemini/jetski-standalone-oauth-token")
+AGY_LEGACY_CREDS = os.path.expanduser("~/.gemini/antigravity-cli/cache/antigravity-oauth-token")
+_agy_auth_lock = threading.RLock()
 # Каталог моделей codex качает сам — оттуда берём список моделей и уровни размышления.
 MODELS_CACHE = os.path.expanduser("~/.codex/models_cache.json")
 
@@ -57,14 +62,15 @@ def newest_executable(name, configured=None, discovered=None):
 CLAUDE_BIN = (os.environ.get("CLAUDE_BIN") or shutil.which("claude")
               or os.path.expanduser("~/.local/bin/claude"))
 CODEX_BIN = newest_executable("codex", os.environ.get("CODEX_BIN"))
+AGY_BIN = newest_executable("agy", os.environ.get("AGY_BIN"))
 MODELS = {
     "opus": "для самых сложных задач, глубокого анализа и архитектуры",
     "sonnet": "универсальная модель для повседневной разработки",
     "haiku": "для быстрых и простых задач",
 }
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
-ENGINES = ("claude", "codex")
-ENGINE_NAMES = {"claude": "Claude", "codex": "Codex"}
+ENGINES = ("claude", "codex", "agy")
+ENGINE_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
 WINDOWS = ("five_hour", "seven_day")
 # Защитный предел: обычно ответ останавливают кнопкой «Стоп».
 # Строки stream-json с картинками и выводом инструментов длиннее лимита asyncio (64 КБ).
@@ -95,19 +101,37 @@ def creds_freshness(path):
         return 0
 
 
+def copy_creds(source, host):
+    """Publish a complete credential file, keeping the original on write failure."""
+    folder = os.path.dirname(host)
+    os.makedirs(folder, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".nexus-auth-", dir=folder)
+    os.close(fd)
+    try:
+        shutil.copyfile(source, tmp)
+        os.utime(tmp, ns=(os.stat(source).st_atime_ns, os.stat(source).st_mtime_ns))
+        os.replace(tmp, host)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
+
+
 def link_creds(link, host):
     """Токен подписки один на всех, у каждого пользователя — симлинк на него."""
     if os.path.islink(link):
-        return
-    if os.path.exists(link):
-        # claude обновляет токен атомарной заменой файла, и симлинк становится
-        # копией. Refresh-токен одноразовый: старый у хоста уже не работает,
-        # поэтому возвращаем хосту копию — но только если она свежее. Иначе
-        # протухшая копия затрёт свежий вход хоста и токен других программ.
-        if not os.path.exists(host) or creds_freshness(link) >= creds_freshness(host):
-            shutil.copy2(link, host)
-        os.remove(link)
-    os.symlink(host, link)
+        if os.readlink(link) == host:
+            return
+    elif os.path.exists(link):
+        # CLI может атомарно заменить симлинк обновлённым токеном.
+        if not os.path.exists(host) or creds_freshness(link) > creds_freshness(host):
+            copy_creds(link, host)
+    tmp = f"{link}.{uuid.uuid4().hex}.link"
+    os.symlink(host, tmp)
+    try:
+        os.replace(tmp, link)
+    finally:
+        with contextlib.suppress(FileNotFoundError):
+            os.unlink(tmp)
 
 
 def user_dir(uid):
@@ -133,6 +157,42 @@ def codex_home(uid):
         with open(config, "w") as f:
             f.write('sandbox_mode = "read-only"\napproval_policy = "never"\n')
     return d
+
+
+def _sync_agy_host_creds():
+    """Подхватить токен ручного входа и восстановить совместимость со старым кешем CLI."""
+    candidates = (AGY_STANDALONE_CREDS, AGY_LEGACY_CREDS,
+                  os.path.join(DATA, "engine", "agy", ".gemini", "jetski-standalone-oauth-token"))
+    with _agy_auth_lock:
+        for candidate in candidates:
+            if not os.path.islink(candidate) and creds_freshness(candidate) > creds_freshness(AGY_HOST_CREDS):
+                copy_creds(candidate, AGY_HOST_CREDS)
+
+
+def init_agy_gemini(gemini):
+    """Подготовить изолированный профиль Antigravity с общим токеном."""
+    app_data = os.path.join(gemini, "antigravity-cli")
+    cache = os.path.join(app_data, "cache")
+    with _agy_auth_lock:
+        os.makedirs(cache, exist_ok=True)
+        os.makedirs(os.path.join(app_data, "log"), exist_ok=True)
+        old_cache_link = os.path.join(cache, "antigravity-oauth-token")
+        if os.path.islink(old_cache_link):
+            os.unlink(old_cache_link)
+        _sync_agy_host_creds()
+        link_creds(os.path.join(app_data, "antigravity-oauth-token"), AGY_HOST_CREDS)
+        link_creds(os.path.join(gemini, "jetski-standalone-oauth-token"), AGY_HOST_CREDS)
+        marker = Path(cache) / "antigravity-keyring-unavailable"
+        if os.path.isfile(AGY_HOST_CREDS):
+            if not marker.exists():
+                marker.touch()
+        else:
+            marker.unlink(missing_ok=True)
+    return gemini
+
+
+def agy_home(uid):
+    return os.path.join(user_dir(uid), "agy")
 
 
 def data_dir(uid):
@@ -407,13 +467,17 @@ def tree_size(path):
 COMPACT_MARK = {"claude": b'"subtype":"compact_boundary"', "codex": b'"type":"compacted"'}
 
 
+AGY_CHECKPOINT = re.compile(rb'"type"\s*:\s*"CHECKPOINT"')
+
+
 def after_mark(path, mark):
     """Байты файла после последней строки с mark; без неё — весь файл."""
     since = 0
     try:
         with open(path, "rb") as f:
             for line in f:
-                since = 0 if mark in line else since + len(line)
+                matched = mark in line if isinstance(mark, bytes) else mark.search(line)
+                since = 0 if matched else since + len(line)
     except OSError:
         return 0
     return since
@@ -431,11 +495,21 @@ def chat_size(uid, meta):
             pattern = os.path.join(claude_home(uid), "projects", "*", glob.escape(sid))
             main = glob.glob(pattern + ".jsonl")
             session = sum(tree_size(p) for p in main + glob.glob(pattern))
+        elif meta["engine"] == "agy":
+            app_data = os.path.join(agy_home(uid), ".gemini", "antigravity-cli")
+            convs = glob.glob(os.path.join(app_data, "conversations", glob.escape(sid) + ".*"))
+            brain = os.path.join(app_data, "brain", sid)
+            transcript = os.path.join(brain, ".system_generated", "logs", "transcript.jsonl")
+            main = [transcript]
+            session = sum(tree_size(p) for p in convs) + tree_size(brain)
         else:
             main = glob.glob(os.path.join(codex_home(uid), "sessions", "*", "*", "*",
                                           f"rollout-*-{glob.escape(sid)}.jsonl"))
             session = sum(tree_size(p) for p in main)
-        context = sum(after_mark(p, COMPACT_MARK[meta["engine"]]) for p in main)
+        if meta["engine"] == "agy":
+            context = after_mark(main[0], AGY_CHECKPOINT) if os.path.isfile(main[0]) else session
+        else:
+            context = sum(after_mark(p, COMPACT_MARK[meta["engine"]]) for p in main)
     return {"session": session, "context": context,
             "history": sum(tree_size(chat_file(uid, chat, ext)) for ext in (".json", ".jsonl", ".links.json")),
             "files": tree_size(os.path.join(data_dir(uid), "workspaces", chat, "files"))
@@ -470,6 +544,12 @@ def delete_chat(uid, meta, files=True):
                 os.remove(path)
             for path in glob.glob(pattern):
                 shutil.rmtree(path, ignore_errors=True)
+        elif engine == "agy":
+            app_data = os.path.join(agy_home(uid), ".gemini", "antigravity-cli")
+            for path in glob.glob(os.path.join(app_data, "conversations", glob.escape(sid) + ".*")):
+                with contextlib.suppress(FileNotFoundError):
+                    os.remove(path)
+            shutil.rmtree(os.path.join(app_data, "brain", sid), ignore_errors=True)
         elif CODEX_BIN:
             # codex delete is local; an unavailable CLI must not block chat deletion.
             try:
@@ -492,6 +572,7 @@ _engine_lock = threading.Lock()
 _login_sessions = {}
 _login_lock = threading.Lock()
 _codex_version_cache = None
+_agy_catalog = []
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 URL = re.compile(r"https://[^\s]+")
 DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
@@ -501,18 +582,22 @@ AUTH_ERRORS = ("not logged in", "log in", "login required", "unauthorized", "aut
 
 
 def installed(engine):
-    binary = CLAUDE_BIN if engine == "claude" else CODEX_BIN
+    binary = {"claude": CLAUDE_BIN, "codex": CODEX_BIN, "agy": AGY_BIN}.get(engine)
     return bool(binary) and os.access(binary, os.X_OK)
 
 
 def rescan_and_check(engine):
     """Discover newly installed CLI without restarting the site or its active chats."""
-    global CLAUDE_BIN, CODEX_BIN, _codex_version_cache
+    global CLAUDE_BIN, CODEX_BIN, AGY_BIN, _codex_version_cache, _agy_catalog
     if engine not in ENGINES:
         raise ValueError("Неизвестная нейросеть")
     binary = newest_executable(engine, os.environ.get(engine.upper() + "_BIN"))
     if engine == "claude":
         CLAUDE_BIN = binary or os.path.expanduser("~/.local/bin/claude")
+    elif engine == "agy":
+        if AGY_BIN != binary:
+            _agy_catalog = []
+        AGY_BIN = binary
     else:
         CODEX_BIN = binary
         _codex_version_cache = None
@@ -531,28 +616,47 @@ def codex_service_home():
     return folder
 
 
+def agy_service_home():
+    """Отдельная сервисная папка .gemini для проверки входа и опроса лимитов Antigravity."""
+    folder = os.path.join(DATA, "engine", "agy")
+    init_agy_gemini(os.path.join(folder, ".gemini"))
+    return folder
+
+
 def _command(engine, probe=False):
     if engine == "claude":
         if probe:
             return [CLAUDE_BIN, "-p", "Ответь только: OK", "--output-format", "json",
                     "--no-session-persistence", "--safe-mode", "--tools", ""]
         return [CLAUDE_BIN, "auth", "status"]
+    if engine == "agy":
+        if not probe:
+            return [AGY_BIN, "models"]
+        return [AGY_BIN, "-p", "Ответь только: OK", "--output-format", "json",
+                "--sandbox", "--disable-slash-commands", "--settings", json.dumps(agy_no_tools())]
     if probe:
         return [CODEX_BIN, "exec", "--ephemeral", "--ignore-user-config", "--ignore-rules",
                 "--json", "--skip-git-repo-check", "-s", "read-only", "Ответь только: OK"]
     return [CODEX_BIN, "login", "status"]
 
 
+def agy_env(home):
+    return model_env(HOME=home, AGY_CLI_DISABLE_AUTO_UPDATE="true")
+
+
 def _engine_env(engine):
     if engine == "claude":
         return model_env(CLAUDE_CONFIG_DIR=os.path.dirname(HOST_CREDS))
+    if engine == "agy":
+        return agy_env(agy_service_home())
     return model_env(CODEX_HOME=codex_service_home())
 
 
 def _run_check(engine, probe=False):
     try:
         result = subprocess.run(_command(engine, probe), cwd=HERE, env=_engine_env(engine),
-                                text=True, capture_output=True, timeout=90)
+                                stdin=subprocess.DEVNULL, text=True, capture_output=True,
+                                timeout=90, start_new_session=True)
         return result.returncode, (result.stdout + "\n" + result.stderr).strip()
     except subprocess.TimeoutExpired:
         return -1, "проверка не ответила за 90 секунд"
@@ -562,6 +666,7 @@ def _run_check(engine, probe=False):
 
 def check_engine(engine):
     """Проверить установку, вход и короткий настоящий ответ сети."""
+    global _agy_catalog
     if engine not in ENGINES:
         raise ValueError("Неизвестная нейросеть")
     now = time.time()
@@ -572,13 +677,20 @@ def check_engine(engine):
     else:
         code, output = _run_check(engine)
         if code:
-            failed = code < 0
+            failed = code < 0 or (engine == "agy" and not any(
+                word in output.lower() for word in (*AUTH_ERRORS, "sign in", "authentication required")))
             state = {"engine": engine, "name": ENGINE_NAMES[engine], "state": "error" if failed else "login",
                      "available": False, "installed": True, "login": not failed,
                      "message": "Не удалось проверить вход: CLI не ответил или не запустился" if failed else "Аккаунт не подключён",
                      "checked": now}
         else:
-            code, output = _run_check(engine, True)
+            if engine == "agy":
+                with _engine_lock:
+                    _agy_catalog = agy_catalog(output)
+            if engine == "agy" and not _agy_catalog:
+                code, output = -1, "Antigravity не вернул каталог моделей"
+            else:
+                code, output = _run_check(engine, True)
             low = output.lower()
             if code == 0:
                 kind, available, message = "available", True, "Доступна и отвечает"
@@ -726,8 +838,12 @@ def _watch_login(engine, session):
                 session["condition"].notify_all()
         code = proc.wait()
         if code == 0:
+            if engine == "agy":
+                agy_service_home()
             # Complete login only after the probe: UI must not read the previous login state.
-            check_engine(engine)
+            state = check_engine(engine)
+            if engine == "agy" and not state["available"]:
+                code = 1
         with session["condition"]:
             if session.get("complete"):
                 return  # The system check already confirmed an external login.
@@ -743,6 +859,10 @@ def _watch_login(engine, session):
             session["condition"].notify_all()
 
 
+def _host_creds(engine):
+    return CODEX_HOST_AUTH if engine == "codex" else AGY_HOST_CREDS if engine == "agy" else HOST_CREDS
+
+
 def start_login(engine):
     """Запустить штатный OAuth CLI и вернуть ссылку/код для браузера администратора."""
     if engine not in ENGINES:
@@ -752,10 +872,17 @@ def start_login(engine):
     with _login_lock:
         old = _login_sessions.get(engine)
         if old and old["running"]:
-            return _public_login(old)
+            if old.get("url") or old.get("device_code"):
+                return _public_login(old)
+            stop(old["proc"])
         if engine == "claude":
             args = [CLAUDE_BIN, "auth", "login", "--claudeai"]
             env = model_env(CLAUDE_CONFIG_DIR=os.path.dirname(HOST_CREDS), BROWSER="/bin/true")
+        elif engine == "agy":
+            home = agy_service_home()
+            args = [AGY_BIN]
+            env = dict(agy_env(home), AGY_CLI_CDE_AUTH_ACTION="login",
+                       AGY_CDE_ENTERPRISE_AUTH="false", BROWSER="/bin/true")
         else:
             args = [CODEX_BIN, "login", "--device-auth"]
             env = model_env(CODEX_HOME=os.path.dirname(CODEX_HOST_AUTH))
@@ -763,13 +890,13 @@ def start_login(engine):
                                 stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1,
                                 start_new_session=True)
         session = {"engine": engine, "proc": proc, "running": True, "complete": False,
-                   "auth_freshness": creds_freshness(CODEX_HOST_AUTH if engine == "codex" else HOST_CREDS),
-                   "url": "", "device_code": "", "needs_code": engine == "claude", "error": "",
+                   "auth_freshness": creds_freshness(_host_creds(engine)),
+                   "url": "", "device_code": "", "needs_code": engine in ("claude", "agy"), "error": "",
                    "condition": threading.Condition()}
         _login_sessions[engine] = session
         threading.Thread(target=_watch_login, args=(engine, session), daemon=True).start()
     with session["condition"]:
-        session["condition"].wait_for(lambda: (session["url"] and (engine == "claude" or session["device_code"]))
+        session["condition"].wait_for(lambda: (session["url"] and (engine in ("claude", "agy") or session["device_code"]))
                                       or session["error"] or not session["running"], timeout=10)
     return _public_login(session)
 
@@ -780,7 +907,9 @@ def login_state(engine):
     with _login_lock:
         session = _login_sessions.get(engine)
     if session:
-        freshness = creds_freshness(CODEX_HOST_AUTH if engine == "codex" else HOST_CREDS)
+        if engine == "agy":
+            _sync_agy_host_creds()
+        freshness = creds_freshness(_host_creds(engine))
         with session["condition"]:
             changed = session["running"] and freshness != session.get("auth_freshness", freshness)
             session["auth_freshness"] = freshness
@@ -788,11 +917,11 @@ def login_state(engine):
             check_engine(engine)
     return _public_login(session) if session else {"engine": engine, "running": False,
                                                      "complete": False, "url": "", "device_code": "",
-                                                     "needs_code": engine == "claude", "error": ""}
+                                                     "needs_code": engine in ("claude", "agy"), "error": ""}
 
 
 def submit_login_code(engine, code):
-    if engine != "claude":
+    if engine not in ("claude", "agy"):
         raise ValueError("Код вводится на странице OpenAI")
     with _login_lock:
         session = _login_sessions.get(engine)
@@ -814,10 +943,47 @@ def stop_logins():
             stop(session["proc"])
 
 
+def agy_catalog(output):
+    """Каталог активного аккаунта из agy models с уровнями одной модели в общей записи."""
+    models = {}
+    for line in output.splitlines():
+        slug, sep, label = line.partition("\t")
+        if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", slug) or not label.strip():
+            continue
+        base, _, suffix = slug.rpartition("-")
+        effort_label = f" ({suffix.capitalize()})"
+        label = label.strip()
+        effort = suffix if suffix in CLAUDE_EFFORTS and label.endswith(effort_label) else ""
+        key = base if effort else slug
+        name = label.removesuffix(effort_label) if effort else label
+        model = models.setdefault(key, {"slug": key, "name": name, "about": "", "efforts": []})
+        if effort and effort not in model["efforts"]:
+            model["efforts"].append(effort)
+    return list(models.values())
+
+
+def agy_models():
+    if not installed("agy"):
+        return []
+    with _engine_lock:
+        return [dict(model, efforts=list(model["efforts"])) for model in _agy_catalog]
+
+
+def agy_model_args(model, effort=""):
+    for item in agy_models():
+        if item["slug"] == model and item["efforts"]:
+            levels = item["efforts"]
+            if not effort or effort in levels:
+                return ["--model", f"{model}-{effort or levels[0]}"]
+    # Сохранённые беседы могут ссылаться на модель из прежней версии каталога.
+    return ["--model", model] + (["--effort", effort] if effort else [])
+
+
 def models():
     return {"claude": [{"slug": slug, "name": slug, "about": about, "efforts": CLAUDE_EFFORTS}
                        for slug, about in MODELS.items()],
-            "codex": codex_models()}
+            "codex": codex_models(),
+            "agy": agy_models()}
 
 
 def efforts(engine, model):
@@ -883,7 +1049,8 @@ def short(value, limit=4000):
 
 def tool_input(name, data):
     """Самое говорящее поле вызова инструмента, остальное в ленте не нужно."""
-    for key in ("command", "file_path", "notebook_path", "pattern", "url", "query"):
+    for key in ("command", "CommandLine", "file_path", "Path", "AbsolutePath", "DirectoryPath",
+                "notebook_path", "NotebookPath", "pattern", "Pattern", "url", "Url", "query", "Query"):
         if isinstance(data, dict) and data.get(key):
             return short(data[key])
     return short(data)
@@ -922,6 +1089,75 @@ def codex_events(rec):
     elif kind == "mcp_tool_call":
         yield {"kind": "tool", "name": f'{item.get("server")}.{item.get("tool")}',
                "input": short(item.get("arguments", ""))}
+
+
+def agy_events(rec):
+    """События ленты из строки stream-json agy."""
+    if rec.get("event") != "step_update":
+        return
+    step = rec.get("step_update") or {}
+    state = step.get("state") or "DONE"
+    stype = step.get("step_type") or ""
+    if stype == "agent_response" and step.get("text_delta"):
+        yield {"kind": "text", "text": step["text_delta"]}
+    if stype == "checkpoint" and state == "DONE":
+        u = step.get("usage") or {}
+        yield {"kind": "compacted", "tokens": u.get("total_tokens") or u.get("input_tokens") or 0,
+               "auto": False}
+    elif (stype in ("tool", "subagent") or step.get("tool_info") or step.get("tool_name")) and state in ("DONE", "ERROR"):
+        info = step.get("tool_info") or {}
+        name = info.get("name") or step.get("tool_name") or stype or "tool"
+        yield {"kind": "tool", "name": name, "input": tool_input(name, info.get("parameters") or "")}
+
+
+def agy_tokens(usage):
+    # thinking_tokens is already included in output_tokens. The final result reports
+    # totals for the entire conversation, so use completed steps on resumed runs.
+    return {"kind": "tokens", "out": usage.get("output_tokens", 0),
+            "in": sum(usage.get(k, 0) for k in ("input_tokens", "cache_read_tokens"))}
+
+
+def agy_limits(rec):
+    """Проценты окон квоты Antigravity из результата /usage или command_result."""
+    cmd = rec.get("command") or (rec.get("result") or {}).get("command") or {}
+    if cmd.get("name") not in ("usage", "quota"):
+        return
+    data = cmd.get("data") or {}
+    if isinstance(data, str):
+        try:
+            data = json.loads(data)
+        except ValueError:
+            return
+    now = time.time()
+    best = {}
+    for group in (data.get("groups") if isinstance(data, dict) else None) or []:
+        for b in group.get("buckets") or []:
+            rem = b.get("remaining_fraction")
+            if rem is None or b.get("disabled"):
+                continue
+            try:
+                used = round(max(0.0, min(100.0, (1.0 - float(rem)) * 100)), 2)
+            except (TypeError, ValueError):
+                continue
+            resets = 0
+            if b.get("reset_time"):
+                with contextlib.suppress(ValueError):
+                    resets = int(datetime.fromisoformat(b["reset_time"].replace("Z", "+00:00")).timestamp())
+            w = (b.get("window") or "").lower()
+            if w in ("five_hour", "five-hour", "5h", "5 hours", "5_hour"):
+                window = "five_hour"
+            elif w in ("weekly", "seven_day", "seven-day", "7d", "7 days", "168h"):
+                window = "seven_day"
+            elif w:
+                continue  # не выдаём отдельное окно другого размера за недельное
+            elif resets and 0 < resets - now <= 6 * 3600:
+                window = "five_hour"
+            else:
+                window = "seven_day"
+            prev = best.get(window)
+            if not prev or used >= prev["percent"]:
+                best[window] = {"kind": "limits", "window": window, "percent": used, "resets_at": resets}
+    yield from best.values()
 
 
 def claude_limits(rec):
@@ -1048,6 +1284,29 @@ def codex_skills(uid, enabled=True, disabled=()):
     return linked
 
 
+def agy_skills(uid, enabled=True, disabled=()):
+    """Подключить опубликованные скиллы сайта к Antigravity конкретного пользователя."""
+    available = skills() if enabled else {}
+    wanted = set(available) - set(disabled)
+    folder = os.path.join(agy_home(uid), ".gemini", "config", "skills")
+    os.makedirs(folder, exist_ok=True)
+    root = os.path.realpath(os.path.join(PLUGIN, "skills"))
+    for old in glob.glob(os.path.join(folder, "*")):
+        if os.path.islink(old):
+            target = os.path.abspath(os.path.join(os.path.dirname(old), os.readlink(old)))
+            if os.path.commonpath([target, root]) == root and os.path.basename(old) not in wanted:
+                os.unlink(old)
+    linked = []
+    for name in sorted(wanted):
+        source = os.path.join(root, name)
+        link = os.path.join(folder, name)
+        if not os.path.lexists(link):
+            os.symlink(source, link)
+        if os.path.islink(link) and os.path.realpath(link) == os.path.realpath(source):
+            linked.append(os.path.realpath(source))
+    return linked
+
+
 def other_workspaces(uid, chat, access):
     """Рабочие папки чужих бесед и библиотека с их файлами, если пользователю нельзя их видеть."""
     if access["all_chats"]:
@@ -1154,6 +1413,63 @@ def rewind(uid, meta, text):
             return None
         # drops-turn: CLI откажется, если в отрезаемом куске окажется не только этот ход.
         return {"at": last["parentUuid"], "drop": last["uuid"]}
+    if meta["engine"] == "agy":
+        app_data = Path(agy_home(uid)) / ".gemini/antigravity-cli"
+        logs = app_data / "brain" / meta["sid"] / ".system_generated/logs"
+        transcript = logs / "transcript.jsonl"
+        if not transcript.is_file():
+            return None
+        starts = []
+        with transcript.open("rb") as stream:
+            for line in stream:
+                try:
+                    record = json.loads(line)
+                except ValueError:
+                    continue
+                if record.get("type") == "USER_INPUT" and isinstance(record.get("step_index"), int):
+                    starts.append(record)
+        if not starts:
+            return None
+        # agy wraps the submitted text in a USER_REQUEST block before logging it.
+        content = starts[-1].get("content")
+        if not isinstance(content, str):
+            return None
+        content = content.removeprefix("<USER_REQUEST>\n")
+        if content != text and not content.startswith(text + "\n"):
+            return None
+        if len(starts) == 1:
+            _fresh_session(uid, meta)
+            return None
+        step_index = starts[-1]["step_index"]
+        db = app_data / "conversations" / (meta["sid"] + ".db")
+        with tempfile.TemporaryDirectory(dir=logs) as temp:
+            staged = []
+            for path in (transcript, logs / "transcript_full.jsonl"):
+                if not path.is_file():
+                    continue
+                tmp = Path(temp) / path.name
+                with path.open("rb") as source, tmp.open("wb") as target:
+                    for line in source:
+                        try:
+                            index = json.loads(line).get("step_index")
+                        except ValueError:
+                            continue
+                        if isinstance(index, int) and index >= step_index:
+                            break
+                        target.write(line)
+                staged.append((tmp, path))
+            try:
+                with contextlib.closing(sqlite3.connect(db.resolve().as_uri() + "?mode=rw", uri=True)) as conn, conn:
+                    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
+                    for table in ("gen_metadata", "executor_metadata", "parent_references", "battle_mode_infos"):
+                        if table in tables:
+                            conn.execute(f"DELETE FROM {table} WHERE idx >= ?", (step_index,))
+                    conn.execute("DELETE FROM steps WHERE idx >= ?", (step_index,))
+            except sqlite3.Error as exc:
+                raise RuntimeError("Antigravity не смог откатить последний запрос") from exc
+            for tmp, path in staged:
+                tmp.replace(path)
+        return None
     found = glob.glob(os.path.join(codex_home(uid), "sessions", "*", "*", "*", f"rollout-*-{meta['sid']}.jsonl"))
     if not found:
         return None
@@ -1432,6 +1748,116 @@ def codex_args(uid, meta, cwd, files, access, channel="web"):
     return args + ["-"]  # промпт со stdin: длинный текст в аргумент не влезет
 
 
+AGY_TERMINAL_TOOLS = ("run_command", "manage_task", "command_status", "send_command_input",
+                      "notebook_execution")
+AGY_BROWSER_TOOLS = ("browser_subagent", "open_browser_url", "read_browser_page",
+                     "read_url_content", "search_web")
+AGY_AGENT_TOOLS = ("invoke_subagent", "define_subagent", "manage_subagents", "native_swarm",
+                   "swarm_manage", "swarm_worker", "send_message", "manage_inbox")
+
+
+def agy_no_tools():
+    deny = ["command(*)", "unsandboxed(*)", "read_file(*)", "write_file(*)", "read_url(*)",
+            "execute_url(*)", "mcp(*)"]
+    deny += [f"custom({name})" for name in AGY_TERMINAL_TOOLS + AGY_BROWSER_TOOLS + AGY_AGENT_TOOLS]
+    return {"toolPermission": "request-review", "allowNonWorkspaceAccess": False,
+            "permissions": {"deny": deny}}
+
+
+def agy_args(uid, meta, cwd, files, access, channel="web", raw=False):
+    """Права Antigravity CLI: песочница, разрешения инструментов, скиллы и системный промпт."""
+    access = effective_access(access)
+    full = access.get("full_access", False)
+    home = agy_home(uid)
+    gemini = os.path.join(home, ".gemini")
+    outside_cmds = outside(access)
+    init_agy_gemini(gemini)
+    # Earlier builds used a shared rule containing the previous chat's cwd.
+    # Replace only the rule generated by NexusAI.
+    legacy_rule = Path(gemini) / "config/GEMINI.md"
+    if legacy_rule.is_file() and not legacy_rule.is_symlink():
+        with legacy_rule.open(encoding="utf-8", errors="replace") as stream:
+            first, second = stream.readline(), stream.readline()
+        if any(first == intro for intro in SYSTEM_PROMPT.values()) and second.rstrip() == OWNER_EMAIL:
+            legacy_rule.unlink(missing_ok=True)
+    rule = Path(cwd) / "GEMINI.md"
+    instructions = system_prompt(uid, cwd, channel, outside_cmds, full_access=full)
+    with tempfile.TemporaryDirectory(dir=cwd) as temp:
+        tmp_rule = Path(temp) / rule.name
+        tmp_rule.write_text(instructions, encoding="utf-8")
+        tmp_rule.replace(rule)
+    skill_paths = agy_skills(uid, access["skills"], access["skills_off"])
+    data = data_dir(uid)
+    others = other_workspaces(uid, meta["id"], access)
+    writes = access["write"] or access["memory"]
+    locked = [str(rule)] + protected(uid, cwd, access) + ([PLUGIN] + skill_paths if skill_paths else [])
+    allow = [f"read_file({data})"] + ([f"write_file({data})"] if writes else [])
+    for path in skill_paths:
+        allow.append(f"read_file({path})")
+    if skill_paths and os.path.isdir(TOOLS):
+        allow.append(f"read_file({TOOLS})")
+    deny = ([] if writes else ["write_file(*)"]) + [
+        rule for path in others for rule in (f"read_file({path})", f"write_file({path})")] + [
+        f"write_file({path})" for path in locked]
+    commands = access["bash"] and access["commands"]
+    restricted = commands and bool(access["allowed_commands"])
+    if access["bash"]:
+        if commands:
+            allow += [f"command({c})" for c in access["allowed_commands"]]
+            deny += [f"command({c})" for c in access["denied_commands"]]
+        allow += [rule for c in outside_cmds for rule in (f"command({c})", f"unsandboxed({c})")]
+        if not outside_cmds:
+            deny.append("unsandboxed(*)")
+    else:
+        deny += ["command(*)", "unsandboxed(*)"]
+        deny += [f"custom({name})" for name in AGY_TERMINAL_TOOLS]
+    # Antigravity uses read_url grants both for browser reads and for the
+    # terminal sandbox's outbound allowlist.
+    if access["network"]:
+        if access["site_allow"]:
+            allow += [f"read_url({d.removeprefix('*.')})" for d in access["allowed_sites"]]
+        else:
+            allow.append("read_url(*)")
+    else:
+        deny.append("read_url(*)")
+    if access["site_deny"]:
+        deny += [f"read_url({d.removeprefix('*.')})" for d in access["denied_sites"]]
+    if not access["web"]:
+        deny += ["execute_url(*)", "download_url(*)"]
+        deny += [f"custom({name})" for name in AGY_BROWSER_TOOLS]
+    if not access["multi_agent"]:
+        deny += [f"custom({name})" for name in AGY_AGENT_TOOLS]
+    if full:
+        allow = []
+        deny = [] if access["multi_agent"] else [f"custom({name})" for name in AGY_AGENT_TOOLS]
+    no_slash = not raw
+    cli_settings = {
+        "toolPermission": ("always-proceed" if full else
+                           "request-review" if restricted else "proceed-in-sandbox"),
+        "enableTerminalSandbox": not full,
+        "allowNonWorkspaceAccess": full,
+        "disableSlashCommands": no_slash,
+        "permissions": {"allow": allow, "deny": deny},
+    }
+    args = [
+        AGY_BIN,
+        "--output-format", "stream-json",
+        *(["--dangerously-skip-permissions"] if full else ["--sandbox"]),
+        *(["--disable-slash-commands"] if no_slash else []),
+        "--log-file", os.path.join(gemini, "antigravity-cli", "log", "cli.log"),
+        "--add-dir", data,
+        "--settings", json.dumps(cli_settings),
+        *agy_model_args(meta["model"], meta["effort"]),
+    ]
+    if raw:
+        args += ["--print", "/compact"]
+    if meta["sid"]:
+        args += ["--conversation", meta["sid"]]
+    if files:
+        args += ["--add-dir", os.path.dirname(files[0])]
+    return args
+
+
 async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, channel="web", raw=False,
               rewind=None):
     """Асинхронный генератор событий ответа. Ошибку CLI поднимает RuntimeError.
@@ -1448,6 +1874,8 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
         async for event in codex_compact(uid, meta, cwd, on_proc):
             yield event
         return
+    if raw and text == "/compact" and meta["engine"] == "agy" and not meta["sid"]:
+        raise RuntimeError("Сжимать пока нечего")
     prompt = text if raw else file_prompt(cwd, handoff_prompt(uid, meta, text))
     images = fit_images(images)
     files = []
@@ -1458,6 +1886,23 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
                         CLAUDE_CODE_DISABLE_AUTO_MEMORY="1", NODE_PATH=os.path.join(TOOLS, "node_modules"))
         payload = build_input(prompt, images)
         parse = claude_events
+    elif meta["engine"] == "agy":
+        if not AGY_BIN:
+            raise RuntimeError("agy не установлен")
+        tmp = os.path.join(cwd, ".nexus-tmp")
+        if images:
+            os.makedirs(tmp, exist_ok=True)
+        for data, mime in images:
+            path = os.path.join(tmp, uuid.uuid4().hex + "." + (mime.split("/")[-1] or "jpg"))
+            with open(path, "wb") as f:
+                f.write(data)
+            files.append(path)
+        if files:
+            prompt += "\n\n[Открой инструментом просмотра прикреплённые изображения: " + ", ".join(files) + "]"
+        args = agy_args(uid, meta, cwd, files, access, channel, raw=raw)
+        env = agy_env(agy_home(uid))
+        payload = "" if raw else prompt
+        parse = agy_events
     else:
         if not CODEX_BIN:
             raise RuntimeError("codex не установлен")
@@ -1480,6 +1925,7 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
     on_proc(proc)
     stderr = asyncio.create_task(proc.stderr.read())
     said, fatal, err = False, False, ""
+    agy_resumed, agy_counted = bool(meta["sid"]), False
     timeout = settings.get(settings.TIMEOUT.name)
     deadline = time.monotonic() + timeout
     try:
@@ -1503,8 +1949,11 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
             except ValueError:
                 continue  # человекочитаемые строки вперемешку с событиями
             kind = rec.get("type")
+            ev_kind = rec.get("event")
             if kind == "thread.started":
                 meta["sid"] = rec.get("thread_id", "")
+            elif ev_kind == "init" and rec.get("conversation_id"):
+                meta["sid"] = rec["conversation_id"]
             elif kind == "rate_limit_event":
                 for event in claude_limits(rec):
                     yield event
@@ -1513,6 +1962,26 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
                 yield {"kind": "tokens", "out": u.get("output_tokens", 0),
                        "in": sum(u.get(k, 0) for k in ("input_tokens", "cache_creation_input_tokens",
                                                        "cache_read_input_tokens"))}
+            if meta["engine"] == "agy" and ev_kind == "step_update":
+                step = rec.get("step_update") or {}
+                if step.get("state") == "DONE" and step.get("usage"):
+                    agy_counted = True
+                    yield agy_tokens(step["usage"])
+            if meta["engine"] == "agy" and ev_kind in ("result", "command_result"):
+                res = rec.get("result") or {}
+                if (rec.get("conversation_id") or res.get("conversation_id")) and not meta["sid"]:
+                    meta["sid"] = rec.get("conversation_id") or res.get("conversation_id")
+                for event in agy_limits(rec):
+                    yield event
+                u = res.get("usage") or {}
+                if u and not agy_resumed and not agy_counted:
+                    yield agy_tokens(u)
+                if res.get("status") in ("ERROR", "FATAL") or res.get("error"):
+                    fatal = True
+                    err = res.get("error") or "ошибка agy"
+                elif not raw and not said and res.get("response"):
+                    said = True
+                    yield {"kind": "text", "text": res["response"]}
             if kind == "result" and rec.get("is_error"):
                 fatal = True
                 err = rec.get("result") or "\n".join(rec.get("errors", []))
@@ -1524,17 +1993,22 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
                 fatal = fatal or kind == "turn.failed"
                 err = (rec.get("error") or {}).get("message") or rec.get("message") or "ошибка codex"
             for event in parse(rec):
+                if meta["engine"] == "agy" and event["kind"] == "compacted":
+                    event["auto"] = not raw
                 said = said or event["kind"] in ("text", "compacted")  # у /compact текста нет
                 yield event
         await proc.wait()
     finally:
         stop(proc)
         for path in files:
-            os.remove(path)
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
         # Обновлённый токен сразу отдаём хосту, а не при следующем запросе:
         # остальные пользователи и программы хоста читают его оттуда.
         if meta["engine"] == "claude":
             claude_home(uid)
+        elif meta["engine"] == "agy":
+            init_agy_gemini(os.path.join(agy_home(uid), ".gemini"))
     raw_err = (await stderr).decode(errors="replace").strip()
     if proc.returncode != 0 or fatal or not said:
         raise RuntimeError(err or raw_err or f"{meta['engine']} завершился с ошибкой")
@@ -1544,7 +2018,7 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
 
 def export_markdown(meta, events):
     """Беседа одним Markdown-файлом: реплики, ответы, инструменты и файлы."""
-    name = {"claude": "Claude", "codex": "Codex"}.get(meta["engine"], meta["engine"])
+    name = ENGINE_NAMES.get(meta["engine"], meta["engine"])
     stamp = lambda ts: time.strftime("%d.%m.%Y %H:%M", time.localtime(ts))  # noqa: E731
     out = [f"# {meta['title'] or 'Новая беседа'}", "",
            f"{name} · {meta['model']}" + (f" · {meta['effort']}" if meta.get("effort") else "")

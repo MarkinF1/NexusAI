@@ -9,6 +9,7 @@ import threading
 SOURCES = {
     "claude": ("https://claude.ai/install.sh", "/bin/bash"),
     "codex": ("https://chatgpt.com/codex/install.sh", "/bin/sh"),
+    "agy": ("https://antigravity.google/cli/install.sh", "/bin/bash"),
 }
 _lock = threading.Lock()
 _states = {}
