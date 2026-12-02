@@ -112,6 +112,9 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   const codexWait = new Promise(resolve => releaseCodex = resolve);
   const opened = fixture([{...base, state:'available', installed:true},
     {...base, engine:'claude', name:'Claude', state:'available', installed:true}]);
+  let headerUpdates = 0;
+  opened.context.current = {id: 'chat-1', engine: 'agy', model: 'gemini-4-neon'};
+  opened.context.showHeader = () => { headerUpdates++; };
   opened.context.checkHandler = url => url.includes('/claude/') ? claudeWait : codexWait;
   await opened.api.openGeneral();
   assert.equal(opened.api.engineChecks.size, 2);
@@ -126,7 +129,9 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   const claudePending = opened.api.engineChecks.get('claude');
   releaseClaude();
   await claudePending;
+  await new Promise(resolve => setImmediate(resolve));
   assert.equal(opened.calls.filter(([url, method]) => url.endsWith('/check') && method === 'POST').length, 2);
+  assert.equal(headerUpdates, 1, 'open chat model combobox refreshes once checks finish');
 
   const offline = fixture([{...base, state:'missing', installed:false}]);
   offline.context.checkHandler = () => { throw new Error('offline'); };

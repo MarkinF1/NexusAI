@@ -1097,19 +1097,70 @@ class Engines(unittest.TestCase):
     def tearDown(self):
         core._engine_states.clear()
         core._agy_catalog = []
+        core._agy_catalog_checked = 0.0
 
     def test_agy_catalog_uses_variants_reported_by_the_cli(self):
         catalog = core.agy_catalog(
             "Diagnostic\ngemini-3.8-flash-high\tGemini 3.8 Flash (High)\n"
             "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)\n"
+            "gemini-4-neon-high\tGemini 4 Neon (High)\n"
+            "gemini-4-neon-xhigh\tGemini 4 Neon (XHigh)\n"
             "claude-opus-4-6-thinking\tClaude Opus 4.6 (Thinking)\n"
         )
         self.assertEqual([(m["slug"], m["efforts"]) for m in catalog],
                          [("gemini-3.8-flash", ["high", "low"]),
+                          ("gemini-4-neon", ["high", "xhigh"]),
                           ("claude-opus-4-6-thinking", [])])
         with unittest.mock.patch.object(core, "agy_models", return_value=catalog):
             self.assertEqual(core.agy_model_args("gemini-3.8-flash", "low"),
                              ["--model", "gemini-3.8-flash-low"])
+            self.assertEqual(core.agy_model_args("gemini-4-neon", "xhigh"),
+                             ["--model", "gemini-4-neon-xhigh"])
+
+    def test_agy_catalog_refreshes_after_ttl_and_keeps_previous_on_error(self):
+        now = [1000.0]
+        calls = []
+
+        def fake_check(engine, probe=False):
+            calls.append((engine, probe))
+            if probe:
+                return 0, "OK"
+            if len([c for c in calls if not c[1]]) == 1:
+                return 0, "gemini-3.8-flash-low\tGemini 3.8 Flash (Low)"
+            if len([c for c in calls if not c[1]]) == 2:
+                return 0, "gemini-4-neon-high\tGemini 4 Neon (High)\ngemini-4-neon-xhigh\tGemini 4 Neon (XHigh)"
+            return 1, "temporary failure"
+
+        with unittest.mock.patch.object(core, "installed", return_value=True), \
+                unittest.mock.patch.object(core, "_run_check", side_effect=fake_check), \
+                unittest.mock.patch.object(core.time, "time", side_effect=lambda: now[0]):
+            core.check_engine("agy")
+            self.assertEqual([m["slug"] for m in core.agy_models()], ["gemini-3.8-flash"])
+
+            now[0] += core.AGY_CATALOG_TTL - 1
+            self.assertFalse(core.refresh_agy_catalog())
+            self.assertEqual(len(calls), 2)
+
+            now[0] += 1
+            self.assertTrue(core.refresh_agy_catalog())
+            self.assertEqual([(m["slug"], m["efforts"]) for m in core.agy_models()],
+                             [("gemini-4-neon", ["high", "xhigh"])])
+
+            now[0] += core.AGY_CATALOG_TTL
+            self.assertFalse(core.refresh_agy_catalog())
+            self.assertEqual([m["slug"] for m in core.agy_models()], ["gemini-4-neon"])
+
+    def test_usage_poll_refreshes_agy_catalog_even_when_usage_refresh_paused(self):
+        async def stop_after_first_sleep(_seconds):
+            raise asyncio.CancelledError()
+
+        with unittest.mock.patch.object(usage.settings, "get", return_value=0), \
+                unittest.mock.patch.object(core, "engines", return_value=["agy"]), \
+                unittest.mock.patch.object(core, "refresh_agy_catalog") as refresh_catalog, \
+                unittest.mock.patch.object(usage.asyncio, "sleep", side_effect=stop_after_first_sleep):
+            with self.assertRaises(asyncio.CancelledError):
+                asyncio.run(usage.poll())
+        refresh_catalog.assert_called_once_with()
 
     def test_newest_codex_binary_wins_over_configured_old_version(self):
         old = os.path.join(TMP, "codex-old")

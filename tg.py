@@ -561,7 +561,7 @@ def compacted_text(e):
 async def deliver(message, uid, meta, events):
     """Ответ из журнала беседы: текст, ошибки и готовые файлы. Инструменты видно на сайте.
     Под последним куском текста — «Сжать беседу», если сессия выросла больше порога."""
-    text = "\n\n".join(e["text"] for e in events if e["kind"] == "text")
+    text = "\n\n".join(e["text"] for e in core.merge_agy_text(events, meta["engine"]) if e["kind"] == "text")
     chunks = split_message(text)
     kb = compact_kb(uid, meta) if chunks else None
     for i, chunk in enumerate(chunks):

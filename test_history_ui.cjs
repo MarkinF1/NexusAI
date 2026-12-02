@@ -126,5 +126,23 @@ function fixture() {
   await restrictedOpen;
   assert.equal(restricted.c.current.id, 'chat');
   assert.ok(restricted.feed.children.some(n => n.textContent === 'restored app'), 'a denied URL update must not block navigation');
+
+  const agy = fixture();
+  const agyOpen = agy.c.openChat('chat');
+  agy.pending.shift().resolve({
+    ...agy.page(null), chat: {id: 'chat', engine: 'agy'},
+    history: [{kind: 'user', text: 'Вопрос'}, {kind: 'text', text: '**Ког'}],
+  });
+  await agyOpen;
+  const first = agy.feed.querySelector('.msg-text');
+  agy.c.render({kind: 'text', text: 'да использовать:**'});
+  assert.equal(first.innerHTML, '**Когда использовать:**');
+  assert.equal(agy.feed.querySelectorAll('.msg-text').length, 1);
+  agy.c.render({kind: 'warning', text: 'Пауза'});
+  agy.c.render({kind: 'text', text: 'Продолжение'});
+  agy.c.render({kind: 'done'});
+  assert.equal(agy.feed.querySelectorAll('.msg-text').length, 2);
+  assert.equal(agy.feed.lastElementChild.textContent, '**Когда использовать:**\n\nПродолжение');
+
   console.log('PASS: paged opener, raw SSE cursor, scroll anchor, live renderer isolation, deduplication, stale navigation, retry and search');
 })().catch(error => { console.error(error); process.exitCode = 1; });

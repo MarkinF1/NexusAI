@@ -38,6 +38,16 @@ class HistoryPages(unittest.TestCase):
         older = self.page(events, cursor)
         self.assertEqual(self.page(events + self.turns(3), cursor)["history"], older["history"])
 
+    def test_agy_fragments_count_as_one_message_and_keep_raw_cursor(self):
+        events = [{"kind": "engine_changed", "engine": "agy"}] + [
+            {"kind": "user", "text": "Вопрос"}, {"kind": "text", "text": "**Ког"},
+            {"kind": "text", "text": "да**"}, {"kind": "done"}] * 2
+        page = self.page(events, limit=3)
+        self.assertEqual(page["before"], 1)
+        self.assertEqual(page["total"], len(events))
+        joined = list(core.merge_agy_text(page["history"], "codex"))
+        self.assertEqual([e["text"] for e in joined if e["kind"] == "text"], ["**Когда**"] * 2)
+
     def test_retry_hides_replaced_turn_but_keeps_sse_position(self):
         events = self.turns(15) + [{"kind": "retry"}] + self.turns(1)
         page = self.page(events)

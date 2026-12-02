@@ -175,13 +175,13 @@ input, textarea {
   flex: 1; margin: 0; font-size: 17px; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
 }
-/* Модель и размер сессии — по содержимому, effort занимает всё место между ними. */
+/* Уровень размышления и размер сессии — по содержимому, модель может сужаться. */
 #pick:not([hidden]) {
-  display: grid; grid-template-columns: max-content minmax(0, 1fr) max-content;
+  display: grid; grid-template-columns: minmax(0, 1fr) max-content max-content;
   align-items: center; gap: 8px; min-width: 0; flex: 1 1 100%; order: 4;
   overflow-x: auto;
 }
-#model { grid-column: 1; width: auto; }
+#model { grid-column: 1; width: 100%; min-width: 0; text-overflow: ellipsis; }
 #effort { grid-column: 2; width: 100%; min-width: 0; text-overflow: ellipsis; }
 #pick #chat-size { grid-column: 3; }
 /* Лимиты сети беседы — последней строкой шапки во всю ширину: 5 часов, под ними неделя */

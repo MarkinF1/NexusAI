@@ -462,10 +462,18 @@ document.addEventListener("visibilitychange", () => {
       stream = null;
       resumeChat = current.id;
     }
-  } else if (resumeChat) {
-    const id = resumeChat;
-    resumeChat = null;
-    if (current?.id === id) openChat(id);
+  } else {
+    if (me) {
+      api("/api/models").then((fresh) => {
+        models = fresh;
+        if (current) showHeader();
+      }).catch(() => {});
+    }
+    if (resumeChat) {
+      const id = resumeChat;
+      resumeChat = null;
+      if (current?.id === id) openChat(id);
+    }
   }
 });
 
@@ -687,11 +695,16 @@ async function showSize() {
   $("#compact-bar").hidden = !compactOffer || running;
 }
 
-async function refreshMe() {
-  const user = await api("/api/me");
+async function refreshMe(refreshCatalog = true) {
+  const [user, availableModels] = await Promise.all([
+    api("/api/me"),
+    refreshCatalog ? api("/api/models").catch(() => null) : Promise.resolve(null),
+  ]);
   if (user.id === me?.id) user.disk.used = me.disk.used;
   me = user;
+  if (availableModels) models = availableModels;
   showMe();
+  if (current && availableModels) showHeader();
   refreshDisk();
 }
 
@@ -836,6 +849,7 @@ async function openChat(id, found, { refreshChats = true } = {}) {
   lastChat(id);
   side(false);
   $("#feed").replaceChildren();
+  agyTextRows.delete($("#feed"));
   feedGen++;
   count = 0;
   turn = [];
@@ -955,7 +969,7 @@ function showHeader() {
   model.value = current.model;
   const effort = $("#effort");
   const levels = list.find((m) => m.slug === current.model)?.efforts || [];
-  effort.replaceChildren(el("option", "", "размышление: авто"), ...levels.map((l) => el("option", "", l)));
+  effort.replaceChildren(el("option", "", "Авто"), ...levels.map((l) => el("option", "", l)));
   effort.options[0].value = "";
   effort.value = current.effort;
   for (const id of ["#pick", "#files-open", "#chat-settings-open", "#delete"]) $(id).hidden = false;
@@ -1183,9 +1197,12 @@ function toolsLabel(group) {
 // Последний запрос беседы: его можно повторить или изменить, пока после него не было сжатия.
 let lastAsk = null;
 let renderEngine = null, turnEngine = null;
+const agyTextRows = new WeakMap();
 
 function render(ev, feed = $("#feed")) {
   const engine = ev.engine || renderEngine || current.engine;
+  const agyText = engine === "agy" && ev.kind === "text";
+  if (!agyText) agyTextRows.delete(feed);
   let node, after;
   if (ev.kind === "retry") {
     // Повтор: последний запрос и всё после него уходят из ленты, следом придёт новый.
@@ -1218,9 +1235,16 @@ function render(ev, feed = $("#feed")) {
     lastAsk = { text: ev.text, bar: after };
   } else if (ev.kind === "text") {
     turnEngine = engine;
+    const previous = agyText && agyTextRows.get(feed);
+    if (previous) {
+      turn[turn.length - 1] += ev.text;
+      previous.innerHTML = DOMPurify.sanitize(marked.parse(turn[turn.length - 1]));
+      return;
+    }
     turn.push(ev.text);
     node = el("div", "msg-text");
     node.innerHTML = DOMPurify.sanitize(marked.parse(ev.text));
+    if (agyText) agyTextRows.set(feed, node);
   } else if (ev.kind === "tool") {
     toolLine(ev, engine, feed);
   } else if (ev.kind === "warning") {
@@ -2657,7 +2681,7 @@ function showCard() {
       try {
         card.settings = await api(`/api/users/${user.id}/settings`, { method: "PUT", json: settings });
         await openCard(user.id, true);
-        if (user.id === me.id) { models = await api("/api/models"); refreshMe(); }
+        if (user.id === me.id) { models = await api("/api/models"); if (current) showHeader(); refreshMe(false); }
       } catch (e) { alert(e.message); }
     };
     const actions = el("div", "actions save");
@@ -2736,16 +2760,19 @@ function checkEngineSettings(engine) {
   return task;
 }
 
+async function syncModelsAfterEngineChange() {
+  models = await api("/api/models");
+  if (typeof current !== "undefined" && current && typeof showHeader === "function") showHeader();
+  await refreshMe(false);
+}
+
 function startEngineChecks(items) {
   // Independent requests: a slow provider must not delay the other provider's result.
   const tasks = [];
   for (const item of items) {
     if (!item.installing) tasks.push(checkEngineSettings(item.engine));
   }
-  Promise.all(tasks).then(async () => {
-    models = await api("/api/models");
-    await refreshMe();
-  }).catch(() => {});
+  Promise.all(tasks).then(syncModelsAfterEngineChange).catch(() => {});
 }
 
 async function waitEngineInstall(engine) {
@@ -2763,8 +2790,7 @@ async function waitEngineInstall(engine) {
         const checked = checkEngineSettings(engine);
         await refreshEngineSettings();
         await checked;
-        models = await api("/api/models");
-        await refreshMe();
+        await syncModelsAfterEngineChange();
         return;
       }
     }
@@ -2809,8 +2835,7 @@ async function waitEngineLogin(engine) {
       await checked;
       if (login.complete) {
         alert("Вход завершён");
-        models = await api("/api/models");
-        await refreshMe();
+        await syncModelsAfterEngineChange();
       } else if (login.error) {
         alert(login.error);
       }
@@ -2879,8 +2904,7 @@ function engineSettings(items) {
           const checked = checkEngineSettings(item.engine);
           await refreshEngineSettings();
           await checked;
-          models = await api("/api/models");
-          await refreshMe();
+          await syncModelsAfterEngineChange();
         }
         catch (err) { alert(err.message); check.disabled = false; }
       };

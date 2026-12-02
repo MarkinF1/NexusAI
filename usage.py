@@ -201,10 +201,16 @@ async def poll():
     """Опрос раз в usage_refresh секунд; 0 — пауза, настройку проверяем раз в минуту."""
     while True:
         every = settings.get(settings.USAGE_REFRESH.name)
+        active = core.engines()
         if every > 0:
-            for engine in core.engines():
+            for engine in active:
                 if engine in FETCH:
                     await asyncio.to_thread(refresh, engine)
+        if "agy" in active:
+            try:
+                await asyncio.to_thread(core.refresh_agy_catalog)
+            except Exception as exc:
+                log.warning("catalog agy: %s", exc)
         await asyncio.sleep(every or 60)
 
 

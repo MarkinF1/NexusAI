@@ -341,12 +341,36 @@ def history_page(uid, chat, before=None, limit=20):
     start, messages = end, 0
     while start > 0 and messages < limit:
         start -= 1
-        if shown[start][1].get("kind") in ("user", "text", "voice", "transcript"):
+        event = shown[start][1]
+        if start and is_agy_text(event) and is_agy_text(shown[start - 1][1]):
+            continue
+        if event.get("kind") in ("user", "text", "voice", "transcript"):
             messages += 1
     start = max((pos for pos in boundaries if pos <= start), default=0)
     return {"history": [event for _, event in shown[start:end]],
             "before": shown[start][0] if start > 0 else None,
             "total": len(events)}
+
+
+def is_agy_text(event, engine=None):
+    return event.get("kind") == "text" and event.get("engine", engine) == "agy"
+
+
+def merge_agy_text(events, engine):
+    """Join adjacent stream fragments without changing the journal or SSE offsets."""
+    first, parts = None, []
+    for event in events:
+        if is_agy_text(event, engine):
+            if first is None:
+                first = event
+            parts.append(event["text"])
+            continue
+        if first is not None:
+            yield {**first, "text": "".join(parts)}
+            first, parts = None, []
+        yield event
+    if first is not None:
+        yield {**first, "text": "".join(parts)}
 
 
 def visible(events):
@@ -569,10 +593,13 @@ def delete_chat(uid, meta, files=True):
 
 _engine_states = {}
 _engine_lock = threading.Lock()
+_agy_catalog_lock = threading.Lock()
 _login_sessions = {}
 _login_lock = threading.Lock()
 _codex_version_cache = None
+AGY_CATALOG_TTL = 10 * 60  # как часто фоново перечитывать каталог моделей Antigravity
 _agy_catalog = []
+_agy_catalog_checked = 0.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 URL = re.compile(r"https://[^\s]+")
 DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
@@ -588,7 +615,7 @@ def installed(engine):
 
 def rescan_and_check(engine):
     """Discover newly installed CLI without restarting the site or its active chats."""
-    global CLAUDE_BIN, CODEX_BIN, AGY_BIN, _codex_version_cache, _agy_catalog
+    global CLAUDE_BIN, CODEX_BIN, AGY_BIN, _codex_version_cache, _agy_catalog, _agy_catalog_checked
     if engine not in ENGINES:
         raise ValueError("Неизвестная нейросеть")
     binary = newest_executable(engine, os.environ.get(engine.upper() + "_BIN"))
@@ -596,7 +623,9 @@ def rescan_and_check(engine):
         CLAUDE_BIN = binary or os.path.expanduser("~/.local/bin/claude")
     elif engine == "agy":
         if AGY_BIN != binary:
-            _agy_catalog = []
+            with _engine_lock:
+                _agy_catalog = []
+                _agy_catalog_checked = 0.0
         AGY_BIN = binary
     else:
         CODEX_BIN = binary
@@ -666,7 +695,7 @@ def _run_check(engine, probe=False):
 
 def check_engine(engine):
     """Проверить установку, вход и короткий настоящий ответ сети."""
-    global _agy_catalog
+    global _agy_catalog, _agy_catalog_checked
     if engine not in ENGINES:
         raise ValueError("Неизвестная нейросеть")
     now = time.time()
@@ -687,6 +716,7 @@ def check_engine(engine):
             if engine == "agy":
                 with _engine_lock:
                     _agy_catalog = agy_catalog(output)
+                    _agy_catalog_checked = now
             if engine == "agy" and not _agy_catalog:
                 code, output = -1, "Antigravity не вернул каталог моделей"
             else:
@@ -951,11 +981,11 @@ def agy_catalog(output):
         if not sep or not re.fullmatch(r"[a-z0-9][a-z0-9.-]*", slug) or not label.strip():
             continue
         base, _, suffix = slug.rpartition("-")
-        effort_label = f" ({suffix.capitalize()})"
+        effort_label = f" ({suffix})"
         label = label.strip()
-        effort = suffix if suffix in CLAUDE_EFFORTS and label.endswith(effort_label) else ""
+        effort = suffix if base and suffix in CLAUDE_EFFORTS and label.lower().endswith(effort_label) else ""
         key = base if effort else slug
-        name = label.removesuffix(effort_label) if effort else label
+        name = label[:-len(effort_label)] if effort else label
         model = models.setdefault(key, {"slug": key, "name": name, "about": "", "efforts": []})
         if effort and effort not in model["efforts"]:
             model["efforts"].append(effort)
@@ -967,6 +997,28 @@ def agy_models():
         return []
     with _engine_lock:
         return [dict(model, efforts=list(model["efforts"])) for model in _agy_catalog]
+
+
+def refresh_agy_catalog(force=False):
+    """Обновить каталог моделей Antigravity через agy models, сохраняя прежний при сбое."""
+    global _agy_catalog, _agy_catalog_checked
+    if not installed("agy"):
+        return False
+    with _agy_catalog_lock:
+        now = time.time()
+        with _engine_lock:
+            fresh = bool(_agy_catalog) and now - _agy_catalog_checked < AGY_CATALOG_TTL
+        if not force and fresh:
+            return False
+        code, output = _run_check("agy")
+        checked = time.time()
+        catalog = agy_catalog(output) if code == 0 else []
+        with _engine_lock:
+            _agy_catalog_checked = checked
+            if catalog:
+                _agy_catalog = catalog
+                return True
+        return False
 
 
 def agy_model_args(model, effort=""):
@@ -2024,7 +2076,7 @@ def export_markdown(meta, events):
            f"{name} · {meta['model']}" + (f" · {meta['effort']}" if meta.get("effort") else "")
            + f" · создана {stamp(meta['created'])}", ""]
     answering = False
-    for e in visible(events):
+    for e in merge_agy_text(visible(events), meta["engine"]):
         kind = e.get("kind")
         if kind == "engine_changed":
             old = ENGINE_NAMES.get(e["from_engine"], e["from_engine"])
@@ -2065,7 +2117,7 @@ def search(uid, query, limit=50):
     for meta in list_chats(uid):
         title = meta["title"] or "Новая беседа"
         hits, snippet = 0, ""
-        for e in visible(history(uid, meta["id"])):
+        for e in merge_agy_text(visible(history(uid, meta["id"])), meta["engine"]):
             if e.get("kind") not in ("user", "text", "transcript"):
                 continue
             text = e.get("text") or ""
