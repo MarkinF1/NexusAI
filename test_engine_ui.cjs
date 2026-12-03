@@ -36,7 +36,7 @@ function fixture(items) {
 function buttons(node) {
   return [ ...(node.tag === 'button' ? [node] : []), ...node.children.flatMap(buttons) ];
 }
-const base = {engine: 'codex', name: 'Codex', install_url: 'https://chatgpt.com/codex/install.sh'};
+const base = {engine: 'codex', name: 'ChatGPT', install_url: 'https://chatgpt.com/codex/install.sh'};
 function descendants(node) { return [node, ...node.children.flatMap(descendants)]; }
 
 (async () => {
@@ -57,7 +57,7 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   await copy.onclick();
   assert.equal(copied, 'ABCD-1234');
   assert.deepEqual(visits, []);
-  const openButton = buttons(device.current()).find(n => n.textContent === 'Перейти на страницу входа Codex');
+  const openButton = buttons(device.current()).find(n => n.textContent === 'Перейти на страницу входа ChatGPT');
   openButton.onclick();
   assert.deepEqual(visits, [[deviceLogin.url, '_blank', 'noopener,noreferrer']]);
 
@@ -76,17 +76,38 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   for (const [state, installed, login, expected] of [
     ['missing', false, false, ['Установить', 'Проверить']],
     ['login', true, true, ['Авторизоваться', 'Проверить']],
-    ['available', true, false, ['Проверить']],
-    ['limited', true, false, ['Проверить']],
+    ['available', true, false, ['Выйти из аккаунта', 'Проверить']],
+    ['limited', true, false, ['Выйти из аккаунта', 'Проверить']],
     ['error', true, false, ['Проверить']],
     ['installing', false, false, []],
     ['checking', true, true, []],
+    ['signing_out', true, false, []],
     ['authorizing', true, false, ['Проверить']],
   ]) {
     const f = fixture([]);
-    const node = f.api.engineSettings([{...base, state, installed, login, installing: state === 'installing'}]);
+    const node = f.api.engineSettings([{...base, state, installed, login, authorized: ['available', 'limited'].includes(state), installing: state === 'installing'}]);
     assert.deepEqual(buttons(node).map(b => b.textContent), expected, state);
   }
+  for (const [engine, name] of [['claude', 'Claude'], ['codex', 'ChatGPT'], ['agy', 'Gemini']]) {
+    const connected = {...base, engine, name, state:'available', installed:true, authorized:true};
+    const f = fixture([connected]);
+    f.setCurrent(f.api.engineSettings([connected]));
+    const originalApi = f.context.api;
+    const calls = [];
+    f.context.api = async (url, opts) => {
+      if (url.endsWith('/logout')) {
+        calls.push([url, opts.method]);
+        f.setItems([{...connected, state:'login', authorized:false, login:true}]);
+        return {};
+      }
+      return originalApi(url, opts);
+    };
+    await buttons(f.current()).find(btn => btn.textContent === 'Выйти из аккаунта').onclick();
+    assert.deepEqual(calls, [[`/api/engines/${engine}/logout`, 'POST']]);
+    assert.deepEqual(buttons(f.current()).map(btn => btn.textContent), ['Авторизоваться', 'Проверить']);
+    assert.ok(f.calls.some(([url]) => url === '/api/models'));
+  }
+
   const failed = fixture([]);
   assert.equal(buttons(failed.api.engineSettings([{...base, state:'install_error', installed:false, install_error:'Failed'}]))[0].textContent,
     'Повторить установку');

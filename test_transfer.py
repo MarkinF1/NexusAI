@@ -72,8 +72,8 @@ class Transfer(unittest.TestCase):
         core.append_history(self.uid, new["id"], {"kind": "user", "text": "Далее"})
         core.append_history(self.uid, new["id"], {"kind": "text", "text": "Новый ответ"})
         md = core.export_markdown(new, core.history(self.uid, new["id"]))
-        self.assertLess(md.index("### Codex"), md.index("Прежний ответ"))
-        self.assertIn("Смена сети: Codex → Claude", md)
+        self.assertLess(md.index("### ChatGPT"), md.index("Прежний ответ"))
+        self.assertIn("Смена сети: ChatGPT → Claude", md)
         self.assertLess(md.index("### Claude"), md.index("Новый ответ"))
 
     def test_context_bounded_complete_file_and_no_source_summary(self):

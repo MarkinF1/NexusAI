@@ -17,7 +17,7 @@ function network(fetch) {
 }
 
 class Node {
-  constructor(tag, cls='', text='') { Object.assign(this,{tag,className:cls,textContent:text,children:[],value:'',open:false,attributes:{},handlers:{}}); }
+  constructor(tag, cls='', text='') { Object.assign(this,{tag,className:cls,textContent:text,children:[],dataset:{},value:'',open:false,attributes:{},handlers:{}}); }
   get options() { return this.children; }
   get classList() { return {toggle() {}}; }
   append(...items) { this.children.push(...items); }
@@ -109,5 +109,40 @@ function browser() {
   vm.runInContext(source.slice(source.indexOf('function startupError('),source.indexOf('start().catch(startupError)')),oldHTML.c);
   oldHTML.c.startupError(new Error('offline'));
   assert.equal(oldQuery('#login-error').textContent,'offline','cached HTML without the new button must remain usable');
-  console.log('PASS: PWA stalled requests/body, cancellation, mutation safety, synchronous dialogs, close races and retry');
+  const voice = browser();
+  const photo = new File(['image'], 'photo.jpg', {type:'image/jpeg'});
+  const document = new File(['notes'], 'notes.txt', {type:'text/plain'});
+  const next = new File(['draft'], 'draft.txt');
+  const sent = [];
+  let reject = true;
+  Object.assign(voice.c, {
+    FormData, attachments:[photo, document], current:{id:'chat'},
+    api:async (url, opts) => {
+      sent.push([url, opts.body]);
+      if (reject) throw new Error('upload failed');
+      voice.c.attachments.push(next);
+    },
+    alert:message=>assert.equal(message,'upload failed'), showAttachments(){},
+    setRunning(){}, follow(){}, scrollDown(){},
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('async function sendMessage('),source.indexOf('// --- Голосовые: запись ---')) +
+    source.slice(source.indexOf('function transcriptNode('),source.indexOf('// --- Файлы беседы ---')),
+    voice.c
+  );
+  const transcript = voice.c.transcriptNode({voice:'recording', text:'Готовая расшифровка'});
+  const yes = transcript.children[2].children[1];
+  await yes.onclick();
+  assert.equal(yes.disabled,false,'failed submit enables retry');
+  assert.deepEqual(voice.c.attachments,[photo, document],'failed submit keeps selected files');
+  reject = false;
+  await yes.onclick();
+  for (const [url, body] of sent) {
+    assert.equal(url,'/api/chats/chat/messages');
+    assert.equal(body.get('text'),'Готовая расшифровка');
+    assert.equal(body.get('voice'),'recording');
+    assert.deepEqual(body.getAll('files').map(file=>file.name),['photo.jpg','notes.txt']);
+  }
+  assert.deepEqual(Array.from(voice.c.attachments),[next],'successful submit clears only sent files');
+  console.log('PASS: PWA network recovery, dialog races and voice confirmation with attachments');
 })().catch(e=>{console.error(e);process.exitCode=1;});

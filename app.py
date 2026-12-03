@@ -830,6 +830,25 @@ async def engine_login(engine: str, user=Depends(admin_user)):
         raise HTTPException(400, str(exc))
 
 
+@app.post("/api/engines/{engine}/logout")
+async def engine_logout(engine: str, user=Depends(admin_user)):
+    if engine not in core.ENGINES:
+        raise HTTPException(404, "Неизвестная нейросеть")
+    if engine in core.engine_logouts:
+        raise HTTPException(409, "Выход из аккаунта уже выполняется")
+    if any(job.engine == engine for job in jobs.jobs.values()):
+        raise HTTPException(409, "Дождитесь завершения ответов этой сети")
+    core.engine_logouts.add(engine)
+    try:
+        return await asyncio.to_thread(core.logout_engine, engine)
+    except ValueError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except RuntimeError as exc:
+        raise HTTPException(502, str(exc)) from exc
+    finally:
+        core.engine_logouts.discard(engine)
+
+
 @app.post("/api/engines/{engine}/install")
 def engine_install(engine: str, user=Depends(admin_user)):
     try:

@@ -13,7 +13,7 @@ class Node {
   get classList(){return {add:n=>{this.className+=' '+n;},remove:()=>{},toggle:()=>{}};}
 }
 const all=n=>[n,...n.children.flatMap(all)];
-const data={account:{account:'Account skill'},site:{manual:'Shared instructions'},networks:['Claude','Codex']};
+const data={account:{account:'Account skill'},site:{manual:'Shared instructions'},networks:['Claude','ChatGPT','Gemini']};
 function fixture(handler){
   const nodes=new Map(),calls=[];
   const node=id=>{if(!nodes.has(id))nodes.set(id,new Node('div'));return nodes.get(id);};
@@ -31,12 +31,12 @@ const event={preventDefault(){}};
 (async()=>{
   const f=fixture();await f.open();
   assert.equal(f.elements().filter(n=>n.tag==='select').length,0,'one shared list, without an engine selector');
-  assert.ok(f.elements().some(n=>n.textContent.includes('Claude и Codex')));
+  assert.ok(f.elements().some(n=>n.textContent.includes('Claude, ChatGPT и Gemini')));
   assert.ok(f.elements().some(n=>n.tag==='strong'&&n.textContent==='manual'),'local skills are shown with their descriptions');
   assert.ok(f.elements().some(n=>n.textContent==='Shared instructions'));
   assert.equal(f.find(n=>n.textContent==='Добавить скилл').disabled,false);
 
-  const empty=fixture(()=>({account:{},site:{},networks:['Claude','Codex']}));await empty.open();
+  const empty=fixture(()=>({account:{},site:{},networks:['Claude','ChatGPT','Gemini']}));await empty.open();
   assert.ok(empty.elements().some(n=>n.textContent.includes('Общих скиллов пока нет')));
   assert.equal(empty.find(n=>n.textContent==='Добавить скилл').hidden,false);
 

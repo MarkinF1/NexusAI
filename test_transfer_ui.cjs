@@ -16,7 +16,7 @@ class Node {
 }
 const feed=new Node('div');
 const context = {current:{engine:'claude',id:'chat'},turn:[],
-  NAME:{claude:'Claude',codex:'Codex'},
+  NAME:{claude:'Claude',codex:'ChatGPT'},
   $:selector=>selector==='#feed'?feed:null,
   el:(...args)=>new Node(...args),copyBar:text=>new Node('div','msg-actions',text),
   marked:{parse:text=>text},DOMPurify:{sanitize:text=>text},plural:()=> 'команды',
@@ -41,7 +41,7 @@ render({kind:'done'});
 const texts=feed.children.filter(n=>n.className==='msg-text');
 assert.deepEqual(texts.map(n=>n.dataset.engine),['codex','claude']);
 assert.equal(feed.children.find(n=>n.className==='msg-actions'&&n.textContent==='Новый ответ').dataset.engine,'claude');
-assert.match(feed.children.find(n=>n.className.includes('msg-engine-change')).textContent,/Codex → Claude/);
+assert.match(feed.children.find(n=>n.className.includes('msg-engine-change')).textContent,/ChatGPT → Claude/);
 assert.equal(feed.children.find(n=>n.className==='msg-error').dataset.engine,'claude');
 assert.ok(feed.children.some(n=>n.textContent==='Claude сам сжал беседу'));
 assert.ok(css.includes('#feed > [data-engine] { --rail: color-mix(in srgb, var(--engine) 38%, transparent); --error: var(--engine); }'));

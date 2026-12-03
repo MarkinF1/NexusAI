@@ -354,7 +354,7 @@ def codex_command(value):
     except ValueError:
         words = []
     if not words or "*" in value:
-        raise ValueError(f"Команда для Codex — без звёздочек и с закрытыми кавычками: {value}")
+        raise ValueError(f"Команда для ChatGPT — без звёздочек и с закрытыми кавычками: {value}")
     return value
 
 

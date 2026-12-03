@@ -588,10 +588,10 @@ class Thumbnails(unittest.TestCase):
 
 
 class Voice(unittest.TestCase):
-    def upload(self, body=b"OggS-voice", mime="audio/webm;codecs=opus"):
+    def upload(self, body=b"OggS-voice", mime="audio/webm;codecs=opus", filename="voice.webm"):
         import io
         from starlette.datastructures import Headers, UploadFile
-        return UploadFile(io.BytesIO(body), size=len(body), filename="voice.webm", headers=Headers({"content-type": mime}))
+        return UploadFile(io.BytesIO(body), size=len(body), filename=filename, headers=Headers({"content-type": mime}))
 
     def test_voice_flow(self):
         owner = {"id": 40, "is_admin": False}
@@ -614,8 +614,12 @@ class Voice(unittest.TestCase):
         app.voice_decline(chat, voice["id"], owner)
         with unittest.mock.patch("jobs.check", return_value={}), \
                 unittest.mock.patch("jobs.start", unittest.mock.AsyncMock()) as start:
-            asyncio.run(app.send(chat, "Привет, проверь логи", [], owner, voice=voice["id"]))
+            files = [self.upload(b"image", "image/jpeg", "photo.jpg"),
+                     self.upload(b"text", "text/plain", "notes.txt")]
+            asyncio.run(app.send(chat, transcript["text"], files, owner, voice=voice["id"]))
         start.assert_awaited_once()
+        self.assertEqual(start.await_args.args[2], transcript["text"])
+        self.assertEqual(start.await_args.args[4:], (["photo.jpg", "notes.txt"], [(b"image", "image/jpeg")]))
         self.assertEqual(core.history(40, chat)[-2:], [
             {"kind": "voice_answer", "voice": voice["id"], "ok": False},
             {"kind": "voice_answer", "voice": voice["id"], "ok": True}])
@@ -773,7 +777,7 @@ class GeneralSettings(unittest.TestCase):
         with unittest.mock.patch.object(core, "codex_models", return_value=catalog), \
                 unittest.mock.patch.object(core, "CODEX_BIN", "/bin/true"):
             choices = next(p for p in settings.listing() if p["name"] == "codex_model")["choices"]
-            self.assertEqual(choices, [{"value": "", "label": "Первая в каталоге Codex"},
+            self.assertEqual(choices, [{"value": "", "label": "Первая в каталоге ChatGPT"},
                                        {"value": "gpt-a", "label": "GPT A"}, {"value": "gpt-b", "label": "GPT B"}])
             with self.assertRaises(ValueError):
                 settings.set(settings.CODEX_MODEL.name, "gpt-z")

@@ -184,17 +184,20 @@ def refresh(engine):
     fetch = FETCH.get(engine)
     if fetch is None:
         return False
-    try:
-        found = fetch()
-    except Exception as e:
-        if engine not in failing:  # одна запись на полосу неудач, а не каждые две минуты
-            log.warning("usage %s: %s", engine, e)
-        failing.add(engine)
-        return False
-    failing.discard(engine)
-    if found:
-        store(engine, found)
-    return bool(found)
+    with core.engine_auth_locks[engine]:
+        if engine in core.engine_logouts:
+            return False
+        try:
+            found = fetch()
+        except Exception as e:
+            if engine not in failing:  # одна запись на полосу неудач, а не каждые две минуты
+                log.warning("usage %s: %s", engine, e)
+            failing.add(engine)
+            return False
+        failing.discard(engine)
+        if found:
+            store(engine, found)
+        return bool(found)
 
 
 async def poll():

@@ -49,7 +49,7 @@ class SharedSkills(unittest.TestCase):
         response=self.client.post('/api/skills',files={'file':('SKILL.md',SKILL,'text/markdown')})
         self.assertEqual(response.status_code,200,response.text)
         self.assertEqual(response.json()['site'],{'demo':'A shared skill for both networks'})
-        self.assertEqual(response.json()['networks'],['Claude','Codex','Antigravity'])
+        self.assertEqual(response.json()['networks'],['Claude','ChatGPT','Gemini'])
         self.assertEqual((self.folder/'demo/SKILL.md').read_bytes(),SKILL)
         self.assertEqual(self.client.get('/api/skills').json()['site'],core.skills())
 

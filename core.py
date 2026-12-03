@@ -70,7 +70,7 @@ MODELS = {
 }
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 ENGINES = ("claude", "codex", "agy")
-ENGINE_NAMES = {"claude": "Claude", "codex": "Codex", "agy": "Antigravity"}
+ENGINE_NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini"}
 WINDOWS = ("five_hour", "seven_day")
 # Защитный предел: обычно ответ останавливают кнопкой «Стоп».
 # Строки stream-json с картинками и выводом инструментов длиннее лимита asyncio (64 КБ).
@@ -593,9 +593,10 @@ def delete_chat(uid, meta, files=True):
 
 _engine_states = {}
 _engine_lock = threading.Lock()
-_agy_catalog_lock = threading.Lock()
 _login_sessions = {}
 _login_lock = threading.Lock()
+engine_auth_locks = {engine: threading.RLock() for engine in ENGINES}
+engine_logouts = set()
 _codex_version_cache = None
 AGY_CATALOG_TTL = 10 * 60  # как часто фоново перечитывать каталог моделей Antigravity
 _agy_catalog = []
@@ -694,9 +695,14 @@ def _run_check(engine, probe=False):
 
 def check_engine(engine):
     """Проверить установку, вход и короткий настоящий ответ сети."""
-    global _agy_catalog, _agy_catalog_checked
     if engine not in ENGINES:
         raise ValueError("Неизвестная нейросеть")
+    with engine_auth_locks[engine]:
+        return _check_engine(engine)
+
+
+def _check_engine(engine):
+    global _agy_catalog, _agy_catalog_checked
     now = time.time()
     if not installed(engine):
         state = {"engine": engine, "name": ENGINE_NAMES[engine], "state": "missing",
@@ -717,7 +723,7 @@ def check_engine(engine):
                     _agy_catalog = agy_catalog(output)
                     _agy_catalog_checked = now
             if engine == "agy" and not _agy_catalog:
-                code, output = -1, "Antigravity не вернул каталог моделей"
+                code, output = -1, "Не удалось получить каталог моделей Gemini"
             else:
                 code, output = _run_check(engine, True)
             low = output.lower()
@@ -731,9 +737,9 @@ def check_engine(engine):
                 kind, available = "error", False
                 message = output.splitlines()[-1] if output else "Не удалось получить ответ"
             state = {"engine": engine, "name": ENGINE_NAMES[engine], "state": kind,
-                     "available": available, "installed": True, "login": not available,
-                     "message": message[:300], "checked": now}
-            state["login"] = kind == "login"
+                     "available": available, "installed": True, "login": kind == "login",
+                     "authorized": kind != "login", "message": message[:300], "checked": now}
+    state.setdefault("authorized", False)
     with _engine_lock:
         _engine_states[engine] = state
     if state["available"]:
@@ -768,7 +774,7 @@ def engine_statuses():
             present = installed(engine)
             result.append({"engine": engine, "name": ENGINE_NAMES[engine],
                            "state": "checking" if present else "missing", "available": present,
-                           "installed": present, "login": present,
+                           "installed": present, "login": present, "authorized": False,
                            "message": "Проверка ещё не выполнена" if present else "CLI не установлен на сервере",
                            "checked": 0})
     for item in result:
@@ -777,8 +783,12 @@ def engine_statuses():
         item["install_url"] = installers.SOURCES[name][0]
         item["installing"] = install["running"]
         item["install_error"] = install.get("error", "")
-        if install["running"]:
-            item.update(state="installing", available=False, login=False, message=install["message"])
+        if name in engine_logouts:
+            item.update(state="signing_out", available=False, login=False, authorized=False,
+                        message="Выполняется выход из аккаунта на сервере")
+        elif install["running"]:
+            item.update(state="installing", available=False, login=False, authorized=False,
+                        message=install["message"])
         elif install.get("error") and not item["installed"]:
             # Historical task failure is a detail, not a substitute for current system state.
             item["message"] = item.get("message", "CLI не установлен") + ". " + install["error"]
@@ -786,7 +796,7 @@ def engine_statuses():
             with _login_lock:
                 logging_in = _login_sessions.get(name, {}).get("running")
             if logging_in:
-                item.update(state="authorizing", available=False, login=False,
+                item.update(state="authorizing", available=False, login=False, authorized=False,
                             message="Ожидается завершение входа в аккаунт")
     return result
 
@@ -868,7 +878,7 @@ def _codex_device_login(session):
         for raw in proc.stdout:
             msg = json.loads(raw)
             if msg.get("id") in (0, 1) and "error" in msg:
-                raise RuntimeError(msg["error"].get("message") or "Ошибка входа Codex")
+                raise RuntimeError(msg["error"].get("message") or "Ошибка входа в ChatGPT")
             if msg.get("id") == 0:
                 send({"method": "initialized"})
                 send({"id": 1, "method": "account/login/start", "params": {"type": "chatgptDeviceCode"}})
@@ -878,7 +888,7 @@ def _codex_device_login(session):
                 user_code = result["userCode"]
                 url = result["verificationUrl"]
                 if not login_id or not isinstance(user_code, str) or not user_code or not url:
-                    raise RuntimeError("Codex вернул неполные данные для входа")
+                    raise RuntimeError("Получены неполные данные для входа в ChatGPT")
                 with session["condition"]:
                     session.update(url=url, device_code=user_code)
                     session["condition"].notify_all()
@@ -887,8 +897,8 @@ def _codex_device_login(session):
                 if login_id and event.get("loginId") == login_id:
                     if event.get("success"):
                         return 0
-                    raise RuntimeError(event.get("error") or "Вход в Codex не завершён")
-        raise RuntimeError("Codex завершился до подтверждения входа")
+                    raise RuntimeError(event.get("error") or "Вход в ChatGPT не завершён")
+        raise RuntimeError("Процесс авторизации ChatGPT завершился до подтверждения входа")
     finally:
         stop(proc)
         proc.wait()
@@ -944,6 +954,8 @@ def start_login(engine):
     if not installed(engine):
         raise ValueError("CLI не установлен на сервере")
     with _login_lock:
+        if engine in engine_logouts:
+            raise ValueError("Дождитесь завершения выхода из аккаунта")
         old = _login_sessions.get(engine)
         if old and old["running"]:
             if engine == "codex" or old.get("url") or old.get("device_code"):
@@ -1009,6 +1021,61 @@ def submit_login_code(engine, code):
     return _public_login(session)
 
 
+def _clear_engine_creds(engine):
+    """CLI может заменить симлинк копией токена. При выходе убираем и такие копии."""
+    root = Path(DATA).resolve()
+    users = [path for path in (root / "users").glob("[0-9]*") if path.name.isascii() and path.name.isdecimal()]
+    if engine == "claude":
+        copies = [path / "claude/.credentials.json" for path in users]
+    elif engine == "codex":
+        copies = [path / "codex-home/auth.json" for path in users] + [root / "engine/codex/auth.json"]
+    else:
+        profiles = [path / "agy/.gemini" for path in users] + [root / "engine/agy/.gemini"]
+        files = ("antigravity-cli/antigravity-oauth-token",
+                 "antigravity-cli/cache/antigravity-oauth-token", "jetski-standalone-oauth-token")
+        copies = [profile / filename for profile in profiles for filename in files]
+    for path in copies:
+        if path.parent.resolve().is_relative_to(root):
+            path.unlink(missing_ok=True)
+    if engine == "agy":
+        Path(AGY_STANDALONE_CREDS).unlink(missing_ok=True)
+        Path(AGY_LEGACY_CREDS).unlink(missing_ok=True)
+    Path(_host_creds(engine)).unlink(missing_ok=True)
+
+
+def logout_engine(engine):
+    if engine not in ENGINES:
+        raise ValueError("Неизвестная нейросеть")
+    with engine_auth_locks[engine]:
+        if not installed(engine):
+            raise ValueError("CLI не установлен на сервере")
+        with _login_lock:
+            if _login_sessions.get(engine, {}).get("running"):
+                raise ValueError("Дождитесь завершения входа в аккаунт")
+        try:
+            if engine == "agy":
+                # /logout доступен только в TUI. Профили сервиса используют файловый OAuth-токен.
+                with _agy_auth_lock:
+                    _clear_engine_creds(engine)
+            else:
+                home = os.path.dirname(_host_creds(engine))
+                if engine == "claude":
+                    cmd, env = [CLAUDE_BIN, "auth", "logout"], model_env(CLAUDE_CONFIG_DIR=home)
+                else:
+                    cmd, env = [CODEX_BIN, "logout"], model_env(CODEX_HOME=home)
+                subprocess.run(cmd, env=env, cwd=HERE, check=True, timeout=30,
+                               stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                _clear_engine_creds(engine)
+        except (OSError, subprocess.SubprocessError) as exc:
+            raise RuntimeError(f"Не удалось выйти из аккаунта {ENGINE_NAMES[engine]} на сервере") from exc
+        with _login_lock:
+            _login_sessions.pop(engine, None)
+        state = _check_engine(engine)
+        if not state["login"]:
+            raise RuntimeError(f"Не удалось подтвердить выход из аккаунта {ENGINE_NAMES[engine]}")
+        return state
+
+
 def stop_logins():
     with _login_lock:
         sessions = list(_login_sessions.values())
@@ -1048,7 +1115,7 @@ def refresh_agy_catalog(force=False):
     global _agy_catalog, _agy_catalog_checked
     if not installed("agy"):
         return False
-    with _agy_catalog_lock:
+    with engine_auth_locks["agy"]:
         now = time.time()
         with _engine_lock:
             fresh = bool(_agy_catalog) and now - _agy_catalog_checked < AGY_CATALOG_TTL
@@ -1562,7 +1629,7 @@ def rewind(uid, meta, text):
                             conn.execute(f"DELETE FROM {table} WHERE idx >= ?", (step_index,))
                     conn.execute("DELETE FROM steps WHERE idx >= ?", (step_index,))
             except sqlite3.Error as exc:
-                raise RuntimeError("Antigravity не смог откатить последний запрос") from exc
+                raise RuntimeError("Не удалось откатить последний запрос Gemini") from exc
             for tmp, path in staged:
                 tmp.replace(path)
         return None

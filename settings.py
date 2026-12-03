@@ -81,24 +81,24 @@ class Parameter:
 
 def codex_catalog():
     import core  # здесь, а не наверху: core сам импортирует настройки
-    return [("", "Первая в каталоге Codex")] + [(m["slug"], m["name"]) for m in core.codex_models()]
+    return [("", "Первая в каталоге ChatGPT")] + [(m["slug"], m["name"]) for m in core.codex_models()]
 
 
 def agy_catalog():
     import core
-    return [("", "Первая в каталоге Antigravity")] + [(m["slug"], m["name"]) for m in core.agy_models()]
+    return [("", "Первая в каталоге Gemini")] + [(m["slug"], m["name"]) for m in core.agy_models()]
 
 
 CLAUDE_MODEL = Parameter(
     "claude_model", "Модель Claude по умолчанию", "С какой моделью создаются новые беседы Claude.",
     "sonnet", ("NEXUS_MODEL",), ("opus", "sonnet", "haiku"), aliases=("model",))
 CODEX_MODEL = Parameter(
-    "codex_model", "Модель Codex по умолчанию",
-    "С какой моделью создаются новые беседы Codex. Список — из каталога самого Codex.",
+    "codex_model", "Модель ChatGPT по умолчанию",
+    "С какой моделью создаются новые беседы ChatGPT.",
     "", ("NEXUS_CODEX_MODEL",), options=codex_catalog)
 AGY_MODEL = Parameter(
-    "agy_model", "Модель Antigravity по умолчанию",
-    "С какой моделью создаются новые беседы Antigravity.",
+    "agy_model", "Модель Gemini по умолчанию",
+    "С какой моделью создаются новые беседы Gemini.",
     "", ("NEXUS_AGY_MODEL",), options=agy_catalog)
 # Модель по умолчанию для новой беседы каждой сети.
 DEFAULT_MODEL = {"claude": CLAUDE_MODEL, "codex": CODEX_MODEL, "agy": AGY_MODEL}
@@ -112,7 +112,7 @@ COMPACT_MB = Parameter(
     "0 — не предлагать.", 10, ("NEXUS_COMPACT_MB",))
 USAGE_REFRESH = Parameter(
     "usage_refresh", "Опрос занятости подписки, секунд",
-    "Как часто обновлять лимиты Codex через CLI. 0 — без фонового опроса. "
+    "Как часто обновлять лимиты ChatGPT через CLI. 0 — без фонового опроса. "
     "Лимиты Claude обновляются из событий CLI во время ответов; расход вне сайта между ответами не виден.",
     120, ("NEXUS_USAGE_REFRESH",))
 STT_MODEL = Parameter(

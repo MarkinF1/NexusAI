@@ -1,7 +1,7 @@
 {
   "name": "NexusAI",
   "short_name": "NexusAI",
-  "description": "Claude и Codex на вашем сервере",
+  "description": "Claude, ChatGPT и Gemini на вашем сервере",
   "lang": "ru",
   "start_url": "/",
   "scope": "/",

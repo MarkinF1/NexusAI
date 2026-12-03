@@ -7,7 +7,7 @@ document.addEventListener("pointerdown", () => { document.documentElement.datase
 document.addEventListener("keydown", (e) => {
   if (e.key === "Tab" || e.key.startsWith("Arrow")) document.documentElement.dataset.input = "keyboard";
 }, true);
-const NAME = { claude: "Claude", codex: "Codex", agy: "Antigravity" };
+const NAME = { claude: "Claude", codex: "ChatGPT", agy: "Gemini" };
 const WINDOW = { five_hour: "5 ч", seven_day: "неделя" };
 let me = null, models = null, current = null, stream = null, count = 0, running = false;
 // Тексты текущего ответа ИИ: кнопка «Копировать» под ответом берёт их все разом.
@@ -81,7 +81,8 @@ function el(tag, cls, text) {
 // Официальный логотип сети; рядом всегда стоит её имя, поэтому alt пустой.
 function logo(engine) {
   const img = el("img", "logo");
-  img.src = `icons/${engine}.svg`;
+  const filename = { codex: "chatgpt.svg", agy: "gemini.png" }[engine] || `${engine}.svg`;
+  img.src = `icons/${filename}`;
   img.alt = "";
   img.width = img.height = 16;  // размер и без CSS: на случай старого style.css в кэше
   return img;
@@ -1512,12 +1513,10 @@ $("#composer").onsubmit = async (e) => {
   }
   $("#send").disabled = true;
   try {
-    await sendMessage(text, attachments, fixing);  // исправленная расшифровка закрывает вопрос
+    if (!await sendMessage(text, fixing)) return;  // исправленная расшифровка закрывает вопрос
     stopEdit(false);
     $("#text").value = "";
     $("#text").style.height = "auto";
-    attachments = [];
-    showAttachments();
   } catch (err) {
     alert(err.message);
   } finally {
@@ -1526,15 +1525,21 @@ $("#composer").onsubmit = async (e) => {
 };
 
 // voice — голосовое, расшифровку которого подтвердили: сервер отметит ответ «да».
-async function sendMessage(text, files, voice) {
+async function sendMessage(text, voice) {
+  const chat = current.id;
+  const files = [...attachments];
   const body = new FormData();
   body.append("text", text);
-  files.forEach((f) => body.append("files", f, f.name));
+  for (const file of files) body.append("files", file, file.name);
   if (voice) body.append("voice", voice);
-  await api(`/api/chats/${current.id}/messages`, { method: "POST", body });
+  await api(`/api/chats/${chat}/messages`, { method: "POST", body });
+  attachments = attachments.filter((file) => !files.includes(file));
+  showAttachments();
+  if (current?.id !== chat) return false;
   setRunning(true);
   follow();
   scrollDown(true);
+  return true;
 }
 
 // --- Голосовые: запись ---
@@ -1832,8 +1837,8 @@ function transcriptNode(ev) {
   fix.title = "Перенести текст в поле ввода, поправить и отправить";
   yes.onclick = async () => {
     yes.disabled = true;
-    try { await sendMessage(ev.text, [], ev.voice); } catch (err) { alert(err.message); }
-    yes.disabled = false;
+    try { await sendMessage(ev.text, ev.voice); }
+    catch (err) { yes.disabled = false; alert(err.message); }
   };
   fix.onclick = () => startFix(ev);
   ask.append(el("span", "", "Отправить?"), yes, fix);
@@ -2284,26 +2289,26 @@ const ACCESS = {
     ["bash", "Запуск команд", "Команды в песочнице: скрипты, архивы, конвертация файлов. Без этого отключены инструменты запуска команд; чтение документов и работа с файлами могут быть ограничены."],
     ["write", "Изменение файлов", "Создавать и менять файлы в рабочих папках. Без этого все файлы, включая память, доступны только для чтения."],
     ["memory", "Изменение памяти", "Менять общую MEMORY.md и заметки доступных бесед. Можно запретить изменение памяти, оставив запись остальных файлов. Требует «Изменение файлов»."],
-    ["network", "Интернет для команд", "Команды Codex (curl, pip, git) могут выходить в сеть."],
-    ["web", "Веб-поиск", "Встроенный поиск Codex (web_search)."],
-    ["skills", "Скиллы", "Опубликованные скиллы сайта: инструкции, скрипты и шаблоны. Системные скиллы Codex остаются доступными отдельно."],
-    ["multi_agent", "Вспомогательные агенты", "Разрешить Codex делить задачу между дополнительными агентами. Они расходуют ту же подписку и наследуют ограничения доступа."],
+    ["network", "Интернет для команд", "Команды ChatGPT (curl, pip, git) могут выходить в сеть."],
+    ["web", "Веб-поиск", "Встроенный поиск ChatGPT (web_search)."],
+    ["skills", "Скиллы", "Опубликованные скиллы сайта: инструкции, скрипты и шаблоны. Системные скиллы ChatGPT остаются доступными отдельно."],
+    ["multi_agent", "Вспомогательные агенты", "Разрешить ChatGPT делить задачу между дополнительными агентами. Они расходуют ту же подписку и наследуют ограничения доступа."],
     ["all_chats", "Файлы других бесед", "Модель видит рабочие папки всех бесед пользователя. Без этого — только текущую беседу и общую память."],
   ],
   agy: [
-    ["bash", "Запуск команд", "Команды в песочнице Antigravity: скрипты, сборка, распаковка архивов и конвертация файлов."],
+    ["bash", "Запуск команд", "Команды в песочнице Gemini: скрипты, сборка, распаковка архивов и конвертация файлов."],
     ["write", "Изменение файлов", "Создавать и править файлы в files/. Без этого модель их только читает; черновики в корне рабочей папки остаются доступны."],
     ["memory", "Изменение памяти", "Вести MEMORY.md: общую память пользователя и заметки беседы. Без этого модель память только читает."],
-    ["network", "Доступ к сайтам", "Сетевые разрешения Antigravity общие для команд в песочнице и чтения страниц."],
+    ["network", "Доступ к сайтам", "Сетевые разрешения Gemini общие для команд в песочнице и чтения страниц."],
     ["web", "Веб-поиск и браузер", "Встроенный поиск и инструменты браузера. Для чтения страниц нужен доступ к сайтам."],
-    ["skills", "Скиллы", "Опубликованные скиллы сайта: инструкции, скрипты и шаблоны. Встроенные скиллы Antigravity остаются доступными отдельно."],
-    ["multi_agent", "Вспомогательные агенты и рой", "Разрешить Antigravity запускать субагентов (subagents) и рой агентов (swarm) для параллельной работы."],
+    ["skills", "Скиллы", "Опубликованные скиллы сайта: инструкции, скрипты и шаблоны. Встроенные скиллы Gemini остаются доступными отдельно."],
+    ["multi_agent", "Вспомогательные агенты и рой", "Разрешить Gemini запускать субагентов (subagents) и рой агентов (swarm) для параллельной работы."],
     ["all_chats", "Файлы других бесед", "Модель видит рабочие папки всех бесед пользователя. Без этого — только текущую беседу и общую память."],
   ],
 };
 const ACCESS_NOTE = {
   codex: "Списки доменов ограничивают интернет для команд. Они не ограничивают встроенный веб-поиск, приложения и MCP. Команды выполняются в песочнице без запроса дополнительных прав; наружу выходят только команды из опасной зоны.",
-  agy: "Терминал Antigravity работает в песочнице. Разрешения на чтение сайтов определяют сетевой доступ песочницы.",
+  agy: "Терминал Gemini работает в песочнице. Разрешения на чтение сайтов определяют сетевой доступ песочницы.",
 };
 // Опасная зона: действия вне песочницы. Галочки нужны с Bash, без него неактивны.
 const ACCESS_DANGER = {
@@ -2325,7 +2330,7 @@ const ACCESS_DANGER = {
     ["full_access", "Полный доступ",
       "Все команды без песочницы и запросов подтверждения. Разрешены чтение и изменение файлов сервера и доступ к сети в пределах прав системного пользователя сервиса. Ограничения файлов, памяти, сети и списки команд ниже не действуют. Применяется со следующего запроса.", []],
     ["unsandboxed", "Команды вне песочницы",
-      "Перечисленные команды разрешается запускать вне песочницы Antigravity (правила unsandboxed) с правами пользователя сервиса. Команда совпадает по префиксу с любыми аргументами.",
+      "Перечисленные команды разрешается запускать вне песочницы Gemini (правила unsandboxed) с правами пользователя сервиса. Команда совпадает по префиксу с любыми аргументами.",
       [["unsandboxed_commands", "Команды вне песочницы", "docker ps\nsystemctl --user status"]]],
   ],
 };
@@ -2336,7 +2341,7 @@ const ACCESS_MORE = {
   codex: {
     network: (a) => [
       subOption(a, "site_allow", "Белый список доменов для команд",
-        "Команды подключаются только к перечисленным доменам. Пустой список запрещает все внешние подключения. Используется экспериментальный сетевой прокси Codex.",
+        "Команды подключаются только к перечисленным доменам. Пустой список запрещает все внешние подключения. Используется экспериментальный сетевой прокси ChatGPT.",
         [["allowed_sites", "Разрешённые домены", "pypi.org\nfiles.pythonhosted.org"]]),
       subOption(a, "site_deny", "Чёрный список доменов для команд",
         "Запрет подключения к этим доменам. Если домен есть в обоих списках, действует запрет.",
@@ -2356,7 +2361,7 @@ const ACCESS_MORE = {
         }), el("div", "muted", card.skills[name]));
         list.append(option);
       }
-      return [list, el("p", "muted", "Снятый скилл сайта Codex не получает; системные скиллы Codex этой настройкой не отключаются.")];
+      return [list, el("p", "muted", "Снятый скилл сайта ChatGPT не получает; системные скиллы ChatGPT этой настройкой не отключаются.")];
     },
   },
   claude: {
@@ -2397,7 +2402,7 @@ const ACCESS_MORE = {
       subOption(a, "site_deny", "Чёрный список сайтов",
         "Доступ к указанным доменам и их поддоменам закрыт.",
         [["denied_sites", "Запрещённые сайты", "vk.com\n*.vk.com"]]),
-      el("p", "muted", "Адрес по одному на строку. В Antigravity правило example.com покрывает сам домен и его поддомены."),
+      el("p", "muted", "Адрес по одному на строку. В Gemini правило example.com покрывает сам домен и его поддомены."),
     ],
     skills: (a) => {
       const names = Object.keys(card.skills);
@@ -2410,11 +2415,11 @@ const ACCESS_MORE = {
         }), el("div", "muted", card.skills[name]));
         list.append(option);
       }
-      return [list, el("p", "muted", "Снятый скилл сайта Antigravity не получает; встроенные скиллы Antigravity этой настройкой не отключаются.")];
+      return [list, el("p", "muted", "Снятый скилл сайта Gemini не получает; встроенные скиллы Gemini этой настройкой не отключаются.")];
     },
     bash: (a) => [
       subOption(a, "commands", "Разрешение и запрет отдельных команд",
-        "Правила command(...) в настройках Antigravity: совпадение по префиксу команды. Запрещённые команды блокируются всегда.",
+        "Правила command(...) в настройках Gemini: совпадение по префиксу команды. Запрещённые команды блокируются всегда.",
         [["allowed_commands", "Разрешённые команды (пусто — все, кроме запрещённых)", "git status\npython3"],
          ["denied_commands", "Запрещённые команды", "rm\ngit push"]]),
     ],
@@ -2598,7 +2603,7 @@ function showCard() {
       el("p", "muted", "При превышении пользователь не сможет загружать новые файлы и увидит предупреждение. Писать сообщения он сможет."),
       numberField("Предлагать сжать беседу, когда сессия больше, МБ (0 — не предлагать):", settings.compact_mb, (v) => { settings.compact_mb = v; }),
       el("p", "muted", "Сессию модель перечитывает на каждом ответе: чем она больше, тем быстрее уходят лимиты. "
-        + "Над полем ввода появится кнопка «Сжать беседу». Сжатие есть только у Claude, Codex сжимает беседы сам."));
+        + "Над полем ввода появится кнопка «Сжать беседу». У Claude сжатие запускается кнопкой. ChatGPT сжимает беседы автоматически."));
   }
 
   if (cardTab === "access") {
@@ -2724,11 +2729,13 @@ const ENGINE_STATUS = {
   installing: "Устанавливается",
   install_error: "Ошибка установки",
   authorizing: "Выполняется вход",
+  signing_out: "Выполняется выход",
 };
 
 const engineInstallWatchers = new Set();
 const engineLoginWatchers = new Set();
 const engineLoginDetails = new Map();
+const engineLogouts = new Set();
 const engineChecks = new Map();
 const engineCheckErrors = new Map();
 let engineRefreshSequence = 0;
@@ -2867,12 +2874,35 @@ async function loginEngine(engine) {
   await refreshEngineSettings();
 }
 
+async function logoutEngine(engine, button) {
+  if (engineLogouts.has(engine)) return;
+  engineLogouts.add(engine);
+  button.disabled = true;
+  button.textContent = "Выходим…";
+  try {
+    await api(`/api/engines/${engine}/logout`, { method: "POST" });
+    engineLoginDetails.delete(engine);
+    engineCheckErrors.delete(engine);
+  } catch (err) {
+    alert(err.message);
+    return;
+  } finally {
+    engineLogouts.delete(engine);
+    button.disabled = false;
+    button.textContent = "Выйти из аккаунта";
+    await refreshEngineSettings().catch(() => {});
+  }
+  await syncModelsAfterEngineChange().catch((err) => alert(err.message));
+}
+
 function engineSettings(items) {
   const section = el("section", "engine-settings");
   section.append(el("h4", "", "Подключение нейросетей"),
-    el("p", "muted", "При открытии настроек проверяются CLI, вход и пробный ответ каждой сети. Исчерпанный лимит не отключает сеть."));
+    el("p", "muted", "При открытии настроек проверяются CLI, вход и пробный ответ каждой сети. Подключённые аккаунты общие для всех пользователей сайта. Исчерпанный лимит не отключает сеть."));
   for (let item of items) {
-    if (!item.installing && item.state !== "authorizing") {
+    if (engineLogouts.has(item.engine)) {
+      item = {...item, state: "signing_out", message: "Выполняется выход из аккаунта на сервере"};
+    } else if (!item.installing && !["authorizing", "signing_out"].includes(item.state)) {
       if (engineChecks.has(item.engine)) item = {...item, state: "checking", login: false, message: "Проверяем состояние в системе…"};
       else if (engineCheckErrors.has(item.engine)) item = {...item, state: "error", login: false,
         verification_failed: true, message: engineCheckErrors.get(item.engine)};
@@ -2882,7 +2912,7 @@ function engineSettings(items) {
     text.append(el("strong", "", item.name), el("span", "state", ENGINE_STATUS[item.state] || item.state),
       el("small", "muted", item.message));
     const actions = el("div", "actions");
-    const busy = item.installing || item.state === "authorizing" || item.state === "checking";
+    const busy = item.installing || ["authorizing", "checking", "signing_out"].includes(item.state);
     if (!item.installed && !busy && !item.verification_failed) {
       const install = el("button", "primary", item.install_error ? "Повторить установку" : "Установить");
       install.type = "button";
@@ -2901,6 +2931,11 @@ function engineSettings(items) {
         finally { login.disabled = false; login.textContent = "Авторизоваться"; }
       };
       actions.append(login);
+    } else if (item.authorized && item.installed && !busy && !item.verification_failed) {
+      const logout = el("button", "", "Выйти из аккаунта");
+      logout.type = "button";
+      logout.onclick = () => logoutEngine(item.engine, logout);
+      actions.append(logout);
     }
     if (!busy || item.state === "authorizing") {
       const check = el("button", "", "Проверить");
@@ -2923,7 +2958,7 @@ function engineSettings(items) {
       if (item.engine === "codex") {
         const device = el("div", "engine-device-auth");
         device.append(el("small", "muted", details?.device_code
-          ? "Скопируйте одноразовый код и введите его на странице входа Codex:"
+          ? "Скопируйте одноразовый код и введите его на странице входа ChatGPT:"
           : "Получаем одноразовый код входа…"));
         if (details?.device_code) {
           device.append(el("code", "engine-device-code", details.device_code));
@@ -2935,7 +2970,7 @@ function engineSettings(items) {
           };
           device.append(copy);
           if (details.url) {
-            const open = el("button", "primary", "Перейти на страницу входа Codex");
+            const open = el("button", "primary", "Перейти на страницу входа ChatGPT");
             open.type = "button";
             open.onclick = () => window.open(details.url, "_blank", "noopener,noreferrer");
             device.append(open);
@@ -3095,7 +3130,7 @@ async function openSiteSkills() {
     if (!live()) return;
     if (!preserve) on = new Set(Object.keys(data.site));
     if (data.added) on.add(data.added);
-    if (data.networks?.length) intro.textContent = "Общие инструкции, скрипты и шаблоны для " + data.networks.join(" и ") + ". Добавленный скилл хранится в одном экземпляре.";
+    if (data.networks?.length) intro.textContent = "Общие инструкции, скрипты и шаблоны для " + new Intl.ListFormat("ru").format(data.networks) + ". Добавленный скилл хранится в одном экземпляре.";
     list.replaceChildren();
     const all = {...data.account, ...data.site};
     for (const name of Object.keys(all).sort((a,b) => a.localeCompare(b))) {

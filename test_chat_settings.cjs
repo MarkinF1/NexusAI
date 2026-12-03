@@ -27,7 +27,7 @@ function fixture(ios) {
     '#chat-transfer-status', '#chat-transfer-confirm', '#chat-transfer-description']) nodes.set(id, node());
   const context = { File, Blob, Response,
     current: {id:'a'.repeat(32), title:'Работа: проект/дом?', engine:'codex'},
-    NAME:{codex:'Codex', claude:'Claude'}, models:{},
+    NAME:{codex:'ChatGPT', claude:'Claude'}, models:{},
     options:{engine:'codex', updated:123, targets:[{engine:'claude',name:'Claude',model:'sonnet'}], blocked:''},
     api: async (url, opts) => { calls.push({url,opts}); return url.endsWith('/transfer') && !opts ? context.options : {}; },
     openChat: async id => { opened.push(id); }, loadChats:async()=>{}, refreshMe:async()=>{},
@@ -79,7 +79,7 @@ function fixture(ios) {
   assert.equal(select.children.length, 2);
   select.value='claude'; select.onchange();
   assert.equal(confirmation.open,true);
-  assert.match(f.nodes.get('#chat-transfer-description').textContent,/Codex → Claude/);
+  assert.match(f.nodes.get('#chat-transfer-description').textContent,/ChatGPT → Claude/);
   confirmation.returnValue=''; await confirmation.onclose();
   assert.equal(f.calls.filter(c=>c.opts?.method==='POST').length,0,'cancel must not transfer');
   select.value='claude'; select.onchange();

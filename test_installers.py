@@ -1,4 +1,5 @@
 """No real installer, tokens, network or installation into the test runner's home."""
+import asyncio
 import os
 from pathlib import Path
 import signal
@@ -12,6 +13,7 @@ import test_core  # shared isolated app fixture, not the running site's data
 import app
 import core
 import installers
+import jobs
 
 
 class Installers(unittest.TestCase):
@@ -177,6 +179,59 @@ class Installers(unittest.TestCase):
         with self.assertRaises(app.HTTPException) as error:
             app.engine_install_state("unknown", user={})
         self.assertEqual(error.exception.status_code, 404)
+
+    def test_logout_clears_shared_tokens_and_profile_copies(self):
+        for engine, cli in (("claude", ["claude", "auth", "logout"]),
+                            ("codex", ["codex", "logout"]), ("agy", None)):
+            with self.subTest(engine=engine), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                data = root / "data"
+                host = root / "host/token"
+                legacy = root / "host/legacy"
+                standalone = root / "host/standalone"
+                user = data / "users/1"
+                copies = {"claude": [user / "claude/.credentials.json"],
+                          "codex": [user / "codex-home/auth.json", data / "engine/codex/auth.json"],
+                          "agy": [user / "agy/.gemini/antigravity-cli/antigravity-oauth-token",
+                                  user / "agy/.gemini/antigravity-cli/cache/antigravity-oauth-token",
+                                  user / "agy/.gemini/jetski-standalone-oauth-token",
+                                  data / "engine/agy/.gemini/jetski-standalone-oauth-token",
+                                  standalone, legacy]}[engine]
+                history = user / "data/workspaces/chat/history.json"
+                for path in [host, *copies, history]:
+                    path.parent.mkdir(parents=True, exist_ok=True)
+                    path.write_text("test data")
+
+                def status(checked, probe=False):
+                    self.assertEqual(checked, engine)
+                    self.assertFalse(probe)
+                    self.assertFalse(any(path.exists() for path in [host, *copies]))
+                    return 1, "Please sign in" if engine == "agy" else "Not logged in"
+
+                with patch.multiple(core, DATA=str(data), HOST_CREDS=str(host), CODEX_HOST_AUTH=str(host),
+                                    AGY_HOST_CREDS=str(host), AGY_LEGACY_CREDS=str(legacy),
+                                    AGY_STANDALONE_CREDS=str(standalone), CLAUDE_BIN="claude", CODEX_BIN="codex"), \
+                        patch.object(core, "installed", return_value=True), \
+                        patch.object(core, "_run_check", side_effect=status), \
+                        patch.object(core.subprocess, "run") as run:
+                    result = asyncio.run(app.engine_logout(engine, user={}))
+                if cli:
+                    self.assertEqual(run.call_args.args[0], cli)
+                    key = "CLAUDE_CONFIG_DIR" if engine == "claude" else "CODEX_HOME"
+                    self.assertEqual(run.call_args.kwargs["env"][key], str(host.parent))
+                else:
+                    run.assert_not_called()
+                self.assertEqual((result["state"], result["authorized"]), ("login", False))
+                self.assertTrue(history.is_file())
+
+    def test_logout_route_is_admin_only_and_protects_active_answers(self):
+        route = next(r for r in app.app.routes if r.path == "/api/engines/{engine}/logout")
+        self.assertIn(app.admin_user, [d.call for d in route.dependant.dependencies])
+        with patch.dict(jobs.jobs, {(1, "chat"): jobs.Job("codex")}), \
+                patch.object(core, "logout_engine") as logout, self.assertRaises(app.HTTPException) as error:
+            asyncio.run(app.engine_logout("codex", user={}))
+        self.assertEqual(error.exception.status_code, 409)
+        logout.assert_not_called()
 
     def test_login_completes_only_after_probe(self):
         session = {"proc": Mock(stdout=[], wait=Mock(return_value=0)), "running": True,

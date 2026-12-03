@@ -30,7 +30,8 @@ class Refused(Exception):
 class Job:
     """Идущий ответ. Живёт отдельно от HTTP: закрытая вкладка его не обрывает."""
 
-    def __init__(self):
+    def __init__(self, engine=None):
+        self.engine = engine
         self.proc = None
         self.task = None  # ссылка держит задачу от сборщика мусора
         self.stopped = False
@@ -245,7 +246,9 @@ async def start(uid, meta, text, data, saved=(), images=(), channel="web", shown
         raise Refused(409, "Дождитесь ответа или остановите его")
     if draining():
         raise Refused(503, UPDATING)
-    jobs[key] = job = Job()  # занимаем беседу до первого await
+    if meta["engine"] in core.engine_logouts:
+        raise Refused(409, "Выполняется выход из аккаунта этой сети")
+    jobs[key] = job = Job(meta["engine"])  # занимаем беседу до первого await
     save_busy()
     notes = "\n".join(f"Вложение: {path}" for path in
                       (paths if paths is not None else [f"files/from_user/{name}" for name in saved]))
