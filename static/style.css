@@ -673,7 +673,7 @@ input:disabled + *, label:has(input:disabled) { opacity: .45; }
   .msg-user { padding-left: 40px !important; }
   .msg-user::before { left: 26px; }
   .msg-user::after { left: 2px; }
-  .msg-error::after, .thinking::after, .msg-transcribing::after { left: 3px; }
+  .msg-text[data-engine]::after, .msg-error::after, .thinking::after, .msg-transcribing::after { left: 3px; }
   .msg-tools::after { left: 1px; }
   #composer { padding: 6px 10px calc(10px + env(safe-area-inset-bottom)); }
   #tg-bar { padding: 6px 16px calc(10px + env(safe-area-inset-bottom)); }
