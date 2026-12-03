@@ -184,7 +184,7 @@ class Installers(unittest.TestCase):
         def check(engine):
             self.assertTrue(session["running"])
             self.assertNotIn("complete", session)
-        with patch.object(core, "check_engine", side_effect=check):
+        with patch.object(core, "_codex_device_login", return_value=0), patch.object(core, "check_engine", side_effect=check):
             core._watch_login("codex", session)
         self.assertTrue(session["complete"])
         self.assertFalse(session["running"])

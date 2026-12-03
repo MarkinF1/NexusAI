@@ -2820,7 +2820,7 @@ async function waitEngineLogin(engine) {
     for (let attempt = 0; attempt < 450; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, 2000));
       let login;
-      try { login = await api(`/api/engines/${engine}/login`); } catch { return; }
+      try { login = await api(`/api/engines/${engine}/login`); } catch { continue; }
       if (login.running) {
         const previous = engineLoginDetails.get(engine);
         engineLoginDetails.set(engine, login);
@@ -2847,7 +2847,7 @@ async function waitEngineLogin(engine) {
 
 async function loginEngine(engine) {
   // Окно надо создать прямо в обработчике клика, иначе браузер заблокирует его после await.
-  const authTab = window.open("about:blank", "_blank");
+  const authTab = engine === "codex" ? null : window.open("about:blank", "_blank");
   let login;
   try { login = await api(`/api/engines/${engine}/login`, { method: "POST" }); }
   catch (err) { authTab?.close(); alert(err.message); return; }
@@ -2892,7 +2892,14 @@ function engineSettings(items) {
     if (item.login && item.installed && !busy && !item.verification_failed) {
       const login = el("button", "primary", "Авторизоваться");
       login.type = "button";
-      login.onclick = () => loginEngine(item.engine);
+      login.onclick = async () => {
+        if (item.engine === "codex") {
+          login.disabled = true;
+          login.textContent = "Получаем код…";
+        }
+        try { await loginEngine(item.engine); }
+        finally { login.disabled = false; login.textContent = "Авторизоваться"; }
+      };
       actions.append(login);
     }
     if (!busy || item.state === "authorizing") {
@@ -2927,13 +2934,12 @@ function engineSettings(items) {
             catch (err) { alert(err.message); }
           };
           device.append(copy);
-        }
-        if (details?.url) {
-          const link = el("a", "", "Перейти на страницу входа Codex");
-          link.href = details.url;
-          link.target = "_blank";
-          link.rel = "noopener noreferrer";
-          device.append(link);
+          if (details.url) {
+            const open = el("button", "primary", "Перейти на страницу входа Codex");
+            open.type = "button";
+            open.onclick = () => window.open(details.url, "_blank", "noopener,noreferrer");
+            device.append(open);
+          }
         }
         text.append(device);
       } else if (details?.url) {
@@ -2945,10 +2951,12 @@ function engineSettings(items) {
         device.append(link);
         text.append(device);
       }
-      const resume = el("button", "", "Открыть вход");
-      resume.type = "button";
-      resume.onclick = () => loginEngine(item.engine);
-      actions.append(resume);
+      if (item.engine !== "codex") {
+        const resume = el("button", "", "Открыть вход");
+        resume.type = "button";
+        resume.onclick = () => loginEngine(item.engine);
+        actions.append(resume);
+      }
       waitEngineLogin(item.engine);
     }
     row.append(text, actions);

@@ -602,7 +602,6 @@ _agy_catalog = []
 _agy_catalog_checked = 0.0
 ANSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
 URL = re.compile(r"https://[^\s]+")
-DEVICE_CODE = re.compile(r"\b[A-Z0-9]{4}-[A-Z0-9]{4}\b")
 LIMIT_ERRORS = ("usage limit", "rate limit", "limit exceeded", "usage_limit", "quota exceeded")
 AUTH_ERRORS = ("not logged in", "log in", "login required", "unauthorized", "authentication",
                "invalid token", "token expired", "401")
@@ -855,18 +854,61 @@ def _public_login(session):
             ("engine", "running", "complete", "url", "device_code", "needs_code", "error")}
 
 
+def _codex_device_login(session):
+    proc = session["proc"]
+
+    def send(message):
+        proc.stdin.write(json.dumps(message) + "\n")
+        proc.stdin.flush()
+
+    login_id = None
+    try:
+        send({"id": 0, "method": "initialize",
+              "params": {"clientInfo": {"name": "nexus", "version": "1"}}})
+        for raw in proc.stdout:
+            msg = json.loads(raw)
+            if msg.get("id") in (0, 1) and "error" in msg:
+                raise RuntimeError(msg["error"].get("message") or "Ошибка входа Codex")
+            if msg.get("id") == 0:
+                send({"method": "initialized"})
+                send({"id": 1, "method": "account/login/start", "params": {"type": "chatgptDeviceCode"}})
+            elif msg.get("id") == 1:
+                result = msg["result"]
+                login_id = result["loginId"]
+                user_code = result["userCode"]
+                url = result["verificationUrl"]
+                if not login_id or not isinstance(user_code, str) or not user_code or not url:
+                    raise RuntimeError("Codex вернул неполные данные для входа")
+                with session["condition"]:
+                    session.update(url=url, device_code=user_code)
+                    session["condition"].notify_all()
+            elif msg.get("method") == "account/login/completed":
+                event = msg["params"]
+                if login_id and event.get("loginId") == login_id:
+                    if event.get("success"):
+                        return 0
+                    raise RuntimeError(event.get("error") or "Вход в Codex не завершён")
+        raise RuntimeError("Codex завершился до подтверждения входа")
+    finally:
+        stop(proc)
+        proc.wait()
+        proc.stdin.close()
+        proc.stdout.close()
+
+
 def _watch_login(engine, session):
     proc = session["proc"]
     try:
-        for raw in proc.stdout:
-            line = _clean_login_line(raw)
-            with session["condition"]:
-                if found := URL.search(line):
-                    session["url"] = found.group(0)
-                if engine == "codex" and (found := DEVICE_CODE.search(line)):
-                    session["device_code"] = found.group(0)
-                session["condition"].notify_all()
-        code = proc.wait()
+        if engine == "codex":
+            code = _codex_device_login(session)
+        else:
+            for raw in proc.stdout:
+                line = _clean_login_line(raw)
+                with session["condition"]:
+                    if found := URL.search(line):
+                        session["url"] = found.group(0)
+                    session["condition"].notify_all()
+            code = proc.wait()
         if code == 0:
             if engine == "agy":
                 agy_service_home()
@@ -884,6 +926,8 @@ def _watch_login(engine, session):
             session["condition"].notify_all()
     except Exception as exc:
         with session["condition"]:
+            if session.get("complete"):
+                return
             session["running"] = False
             session["error"] = str(exc)
             session["condition"].notify_all()
@@ -902,7 +946,7 @@ def start_login(engine):
     with _login_lock:
         old = _login_sessions.get(engine)
         if old and old["running"]:
-            if old.get("url") or old.get("device_code"):
+            if engine == "codex" or old.get("url") or old.get("device_code"):
                 return _public_login(old)
             stop(old["proc"])
         if engine == "claude":
@@ -914,11 +958,11 @@ def start_login(engine):
             env = dict(agy_env(home), AGY_CLI_CDE_AUTH_ACTION="login",
                        AGY_CDE_ENTERPRISE_AUTH="false", BROWSER="/bin/true")
         else:
-            args = [CODEX_BIN, "login", "--device-auth"]
+            args = [CODEX_BIN, "app-server"]
             env = model_env(CODEX_HOME=os.path.dirname(CODEX_HOST_AUTH))
         proc = subprocess.Popen(args, cwd=HERE, env=env, text=True, stdin=subprocess.PIPE,
-                                stdout=subprocess.PIPE, stderr=subprocess.STDOUT, bufsize=1,
-                                start_new_session=True)
+                                stdout=subprocess.PIPE, stderr=subprocess.DEVNULL if engine == "codex" else subprocess.STDOUT,
+                                bufsize=1, start_new_session=True)
         session = {"engine": engine, "proc": proc, "running": True, "complete": False,
                    "auth_freshness": creds_freshness(_host_creds(engine)),
                    "url": "", "device_code": "", "needs_code": engine in ("claude", "agy"), "error": "",

@@ -1162,6 +1162,28 @@ class Engines(unittest.TestCase):
                 asyncio.run(usage.poll())
         refresh_catalog.assert_called_once_with()
 
+    def test_codex_device_code_is_passed_through(self):
+        for success in (True, False):
+            with self.subTest(success=success):
+                code = "  произвольный / MiXeD.42  "
+                url = "https://auth.openai.com/codex/device"
+                messages = [
+                    {"id": 0, "result": {}},
+                    {"id": 1, "result": {"loginId": "active", "userCode": code, "verificationUrl": url}},
+                    {"method": "account/login/completed", "params": {"loginId": "other", "success": True}},
+                    {"method": "account/login/completed", "params": {"loginId": "active", "success": success}},
+                ]
+                proc = unittest.mock.MagicMock()
+                proc.stdout.__iter__.return_value = map(json.dumps, messages)
+                session = {"proc": proc, "condition": core.threading.Condition()}
+                with unittest.mock.patch.object(core, "stop"):
+                    if success:
+                        self.assertEqual(core._codex_device_login(session), 0)
+                    else:
+                        with self.assertRaises(RuntimeError):
+                            core._codex_device_login(session)
+                self.assertEqual((session["device_code"], session["url"]), (code, url))
+
     def test_newest_codex_binary_wins_over_configured_old_version(self):
         old = os.path.join(TMP, "codex-old")
         new = os.path.join(TMP, "codex-new")

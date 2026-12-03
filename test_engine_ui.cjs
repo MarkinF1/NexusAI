@@ -46,7 +46,8 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   const deviceLogin = {running:true, device_code:'ABCD-1234', url:'https://auth.openai.com/codex/device'};
   const deviceApi = device.context.api;
   device.context.api = async (url, options) => url.endsWith('/login') ? deviceLogin : deviceApi(url, options);
-  device.context.window = {open: () => null}; // Popup blockers must not navigate away from the code.
+  const visits = [];
+  device.context.window = {open: (...args) => visits.push(args)};
   device.context.prompt = () => { throw new Error('device code must be displayed on the page'); };
   let copied;
   device.context.copyText = async text => { copied = text; };
@@ -55,13 +56,17 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   const copy = buttons(device.current()).find(n => n.textContent === 'Скопировать код');
   await copy.onclick();
   assert.equal(copied, 'ABCD-1234');
-  const link = descendants(device.current()).find(n => n.tag === 'a');
-  assert.equal(link.href, deviceLogin.url);
-  assert.equal(link.target, '_blank');
+  assert.deepEqual(visits, []);
+  const openButton = buttons(device.current()).find(n => n.textContent === 'Перейти на страницу входа Codex');
+  openButton.onclick();
+  assert.deepEqual(visits, [[deviceLogin.url, '_blank', 'noopener,noreferrer']]);
 
   // Reopening settings (or a code arriving after POST's timeout) restores it from polling.
   const reopened = fixture([authorizing]);
+  reopened.api.engineLoginDetails.set('codex', {...deviceLogin, device_code: ''});
   reopened.setCurrent(reopened.api.engineSettings([authorizing]));
+  assert.deepEqual(buttons(reopened.current()).map(n => n.textContent), ['Проверить']);
+  assert.ok(!descendants(reopened.current()).some(n => n.tag === 'a'));
   const reopenedApi = reopened.context.api;
   reopened.context.api = async (url, options) => url.endsWith('/login') ? deviceLogin : reopenedApi(url, options);
   reopened.timers.shift()();
@@ -76,7 +81,7 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
     ['error', true, false, ['Проверить']],
     ['installing', false, false, []],
     ['checking', true, true, []],
-    ['authorizing', true, false, ['Проверить', 'Открыть вход']],
+    ['authorizing', true, false, ['Проверить']],
   ]) {
     const f = fixture([]);
     const node = f.api.engineSettings([{...base, state, installed, login, installing: state === 'installing'}]);
