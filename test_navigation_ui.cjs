@@ -18,6 +18,7 @@ function network(fetch) {
 
 class Node {
   constructor(tag, cls='', text='') { Object.assign(this,{tag,className:cls,textContent:text,children:[],dataset:{},value:'',open:false,attributes:{},handlers:{}}); }
+  get childElementCount() { return this.children.length; }
   get options() { return this.children; }
   get classList() { return {toggle() {}}; }
   append(...items) { this.children.push(...items); }
@@ -26,7 +27,7 @@ class Node {
   removeAttribute(k) { delete this.attributes[k]; }
   addEventListener(name,fn) { this.handlers[name]=fn; }
   showModal() { this.open=true; }
-  close() { this.open=false; this.handlers.close?.(); }
+  close(value) { if (value !== undefined) this.returnValue=value; this.open=false; this.handlers.close?.(); }
 }
 
 function browser() {
@@ -115,14 +116,15 @@ function browser() {
   const next = new File(['draft'], 'draft.txt');
   const sent = [];
   let reject = true;
+  let finishSend;
   Object.assign(voice.c, {
-    FormData, attachments:[photo, document], current:{id:'chat'},
+    FormData, attachments:new Map([['chat', [photo, document]]]), current:{id:'chat'}, sendingMessages:new Map(),
     api:async (url, opts) => {
       sent.push([url, opts.body]);
-      if (reject) throw new Error('upload failed');
-      voice.c.attachments.push(next);
+      if (reject) return new Promise((_, fail) => { finishSend = fail; });
+      voice.c.attachments.get('chat').push(next);
     },
-    alert:message=>assert.equal(message,'upload failed'), showAttachments(){},
+    alert:message=>assert.match(message,/Подтверждение отправки не пришло/), showAttachments(){}, updateSend(){},
     setRunning(){}, follow(){}, scrollDown(){},
   });
   vm.runInContext(
@@ -132,9 +134,15 @@ function browser() {
   );
   const transcript = voice.c.transcriptNode({voice:'recording', text:'Готовая расшифровка'});
   const yes = transcript.children[2].children[1];
-  await yes.onclick();
+  const pendingSend = yes.onclick();
+  assert.match(voice.c.sendingMessages.get('chat'),/вложениями/);
+  assert.equal(await voice.c.sendMessage('Duplicate'),false);
+  assert.equal(sent.length,1);
+  finishSend(Object.assign(new Error('timeout'), {name:'TimeoutError'}));
+  await pendingSend;
+  assert.equal(voice.c.sendingMessages.size,0);
   assert.equal(yes.disabled,false,'failed submit enables retry');
-  assert.deepEqual(voice.c.attachments,[photo, document],'failed submit keeps selected files');
+  assert.deepEqual(voice.c.attachments.get('chat'),[photo, document],'failed submit keeps selected files');
   reject = false;
   await yes.onclick();
   for (const [url, body] of sent) {
@@ -143,6 +151,125 @@ function browser() {
     assert.equal(body.get('voice'),'recording');
     assert.deepEqual(body.getAll('files').map(file=>file.name),['photo.jpg','notes.txt']);
   }
-  assert.deepEqual(Array.from(voice.c.attachments),[next],'successful submit clears only sent files');
-  console.log('PASS: PWA network recovery, dialog races and voice confirmation with attachments');
+  assert.deepEqual(Array.from(voice.c.attachments.get('chat')),[next],'successful submit clears only sent files');
+  const composer = browser();
+  const send = composer.c.$('#send');
+  send.querySelector = () => new Node('use');
+  composer.c.$('#text').style = {};
+  const submitted = [];
+  Object.assign(composer.c, {
+    current:{id:'chat'}, running:false, waiting:false, transcribing:new Set(),
+    editing:false, fixing:null, rec:null, attachments:new Map(), stopEdit(){},
+    follow(){}, scrollDown(){}, setRunning(on){ composer.c.running = on; composer.c.updateSend(); },
+    FormData, api:async (url, opts) => submitted.push([url, opts.body]),
+    alert:message=>assert.fail(message),
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('const SEND ='),source.indexOf('function setRunning(')) +
+    source.slice(source.indexOf('function showAttachments('),source.indexOf('function pickAttachments(')) +
+    source.slice(source.indexOf('$("#composer").onsubmit'),source.indexOf('// --- Голосовые: запись ---')),
+    composer.c
+  );
+  const submit = () => composer.c.$('#composer').onsubmit({preventDefault(){}});
+  composer.c.updateSend();
+  assert.equal(send.dataset.mode,'mic');
+  await submit();
+  assert.equal(submitted.length,0);
+  composer.c.addAttachments([photo]);
+  assert.equal(send.dataset.mode,'send');
+  assert.equal(composer.c.$('#attachment-mic').hidden,false);
+  composer.c.$('#attached').children[0].onclick();
+  assert.equal(send.dataset.mode,'mic');
+  composer.c.addAttachments([photo]);
+  composer.c.$('#text').value = '  ';
+  await submit();
+  assert.equal(submitted.length,1);
+  assert.equal(submitted[0][0],'/api/chats/chat/messages');
+  assert.equal(submitted[0][1].get('text'),'');
+  assert.equal(submitted[0][1].get('files').name,'photo.jpg');
+  assert.equal(send.dataset.mode,'stop');
+  assert.equal(composer.c.$('#attached').childElementCount,0);
+  const styles = browser();
+  const created = [];
+  const sections = ['trending', 'templates', 'styles'];
+  const tabs = sections.map((section, index) => {
+    const tab = new Node('button');
+    tab.setAttribute('aria-controls', 'image-panel-' + section);
+    tab.setAttribute('aria-selected', index === 0 ? 'true' : 'false');
+    tab.getAttribute = name => String(tab.attributes[name]);
+    return tab;
+  });
+  const panels = new Map(sections.map(section => {
+    const panel = new Node('div');
+    const grid = styles.c.$('#image-' + section + '-grid');
+    panel.querySelector = selector => selector === '.image-styles-grid' ? grid :
+      styles.c.$('#image-' + section + '-descriptions');
+    return ['image-panel-' + section, panel];
+  }));
+  styles.c.$('#image-styles').querySelectorAll = () => tabs;
+  Object.assign(styles.c, {
+    document: {getElementById: id => panels.get(id)},
+    File, side(){}, updateSend(){}, me:{engines:['codex','agy']}, engineLabel:engine=>engine,
+    attachments:new Map([['previous',[photo]]]), current:{id:'previous'},
+    async api(url, opts) {
+      assert.equal(url,'/api/chats');
+      assert.equal(opts.method,'POST');
+      created.push(opts.json.engine);
+      return {id:'new'};
+    },
+    async openChat(id) { styles.c.current={id}; styles.c.showAttachments(); },
+    alert:message=>assert.fail(message),
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('async function newChat('),source.indexOf('document.addEventListener("click", () => { $("#add-menu")')) +
+    source.slice(source.indexOf('function showAttachments('),source.indexOf('function pickAttachments(')) +
+    fs.readFileSync(__dirname + '/static/image-styles.js', 'utf8'),
+    styles.c
+  );
+  styles.c.$('#images-open').onclick();
+  assert.equal(styles.c.$('#image-trending-grid').childElementCount,39);
+  tabs[1].onclick();
+  assert.equal(styles.c.$('#image-templates-grid').childElementCount,16);
+  assert.equal(panels.get('image-panel-trending').hidden,true);
+  tabs[2].onclick();
+  assert.equal(styles.c.$('#image-styles-grid').childElementCount,20);
+  for (const section of sections) {
+    const grid = styles.c.$('#image-' + section + '-grid');
+    const descriptions = styles.c.$('#image-' + section + '-descriptions');
+    assert.equal(descriptions.childElementCount, grid.childElementCount * 2);
+    grid.children.forEach((card, index) => {
+      assert.equal(card.childElementCount, 2, 'card contains only a preview and title');
+      assert.equal(descriptions.children[index * 2].textContent, card.children[1].textContent);
+      const description = descriptions.children[index * 2 + 1];
+      assert.ok(description.textContent);
+      assert.equal(description.childElementCount, 0, 'description contains only text');
+    });
+  }
+  const card = styles.c.$('#image-styles-grid').children[0];
+  const picker = styles.c.$('#image-style-engine');
+  card.onclick();
+  assert.equal(picker.open,true);
+  assert.equal(styles.c.$('#image-styles').open,false,'only one dialog is modal at a time');
+  assert.deepEqual(Array.from(styles.c.$('#image-style-engines').children, b=>b.children[0]),['codex','agy']);
+  picker.close();
+  assert.equal(styles.c.$('#image-styles').open,true);
+  assert.deepEqual(created,[],'cancelling the engine picker leaves the chat alone');
+  card.onclick();
+  const engine = styles.c.$('#image-style-engines').children[1];
+  await engine.onclick();
+  await engine.onclick();
+  assert.deepEqual(created,['agy'],'one selection creates one ordinary chat');
+  assert.equal(styles.c.current.id,'new');
+  assert.equal(styles.c.$('#image-styles').open,false);
+  const [styleFile] = styles.c.attachments.get('new');
+  assert.equal(styleFile.name,'Аниме.txt');
+  const [styleName, styleDetails] = styles.c.$('#image-styles-descriptions').children;
+  assert.equal(await styleFile.text(),styleName.textContent + '\n\n' + styleDetails.textContent + '\n');
+  assert.deepEqual(styles.c.attachments.get('previous'),[photo]);
+  const [chip] = styles.c.$('#attached').children;
+  assert.equal(chip.textContent,'Аниме.txt ✕');
+  chip.onclick();
+  assert.equal(styles.c.attachments.has('new'),false);
+  assert.equal(styles.c.$('#attached').children.length,0);
+  console.log('PASS: PWA recovery, dialogs, style chat and message attachments');
 })().catch(e=>{console.error(e);process.exitCode=1;});

@@ -53,7 +53,7 @@ function fixture() {
     el: (...args) => new Node(...args), copyBar: text => new Node('div', 'msg-actions', text),
     marked: {parse: text => text}, DOMPurify: {sanitize: text => text},
     api: url => { requests.push(url); return new Promise((resolve, reject) => pending.push({resolve, reject})); },
-    pauseVoice() {}, lastChat() {}, side() {}, stopEdit() {}, showHeader() {}, showSize() {},
+    pauseVoice() {}, lastChat() {}, side() {}, showAttachments() {}, stopEdit() {}, showHeader() {}, showSize() {},
     setRunning() {}, loadChats() {}, scrollDown() {}, setTimeout() {},
     alert: message => assert.fail(message),
     follow: () => { context.followAt = context.count; },

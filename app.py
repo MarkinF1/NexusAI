@@ -425,6 +425,8 @@ async def send(chat: str, text: str = Form(""), files: list[UploadFile] = File([
     idle(user, chat)
     in_tg(meta)
     if not text.strip():
+        text = ""
+    if not text and not files:
         raise HTTPException(400, "Напишите, что сделать")
     try:
         data = jobs.check(user["id"], meta, sum(f.size or 0 for f in files))

@@ -249,6 +249,7 @@ input, textarea {
 /* Под репликой и под ответом ИИ — кнопка «Копировать», прижатая к сообщению */
 /* Только y: x рельса задаёт общее правило, на телефоне оно другое */
 #feed > .msg-actions { margin-top: -14px; padding-bottom: 10px; padding-left: 28px; background-position-y: 14px; }
+#feed > .msg-actions:empty { display: none; }
 .msg-actions .icon { padding: 5px; }
 .msg-actions .icon svg { width: 16px; height: 16px; }
 
@@ -308,9 +309,24 @@ a.chip:hover { border-color: var(--engine); }
 #composer .row:focus-within { border-color: var(--engine); }
 #text { flex: 1; resize: none; max-height: 40vh; border: 0; background: none; padding: 7px 4px; }
 #text:focus-visible { outline: none; }
-.attach { cursor: pointer; }
-#send { flex: none; width: 38px; height: 38px; padding: 0; border-radius: 10px; display: grid; place-items: center; }
-#send svg { width: 20px; height: 20px; fill: currentColor; }
+.attach { cursor: pointer; position: relative; flex: none; }
+.attach > .icon { display: block; }
+#attach-sources { inset: auto auto calc(100% + 8px) 0; min-width: 188px; max-height: 55dvh; overflow-y: auto; }
+#attach-sources button { min-height: 44px; }
+#attach-camera { width: min(520px, calc(100vw - 24px)); }
+#attach-preview {
+  display: block; width: 100%; max-height: 55dvh; border-radius: 8px; background: #000;
+  object-fit: contain;
+}
+#attach-camera-status:empty { display: none; }
+#attach-camera .actions { justify-content: flex-end; }
+#attach-camera-recovery :is(camera, usermedia) {
+  color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: 8px;
+  padding: 7px 12px; font-size: 15px;
+}
+:is(#send, #attachment-mic) { flex: none; width: 38px; height: 38px; padding: 0; border-radius: 10px; display: grid; place-items: center; }
+#attachment-mic[hidden] { display: none; }
+:is(#send, #attachment-mic) svg { width: 20px; height: 20px; fill: currentColor; }
 #send.stop { background: none; color: var(--ink); border-color: var(--line); }
 /* Предложение сжать беседу — над полем ввода */
 #compact-bar {
@@ -330,7 +346,7 @@ a.chip:hover { border-color: var(--engine); }
 
 /* --- Голосовые --- */
 /* Удержание микрофона: без прокрутки, выделения и меню iOS */
-#send[data-mode="mic"] { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
+#composer button[data-mode="mic"] { touch-action: none; -webkit-user-select: none; user-select: none; -webkit-touch-callout: none; }
 #rec { flex: 1; display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 38px; padding: 0 6px; }
 #rec[hidden] { display: none; }
 .rec-dot { flex: none; width: 10px; height: 10px; border-radius: 50%; background: #d63a2f; animation: pulse 1s ease-in-out infinite; }
@@ -343,8 +359,9 @@ a.chip:hover { border-color: var(--engine); }
 @keyframes nudge { 50% { transform: translateX(-4px); } }
 #composer.recording #text, #composer.recording .attach { display: none; }
 /* Во время записи кнопка — большой круг под пальцем; scale и translate отдельно, чтобы тянулась без задержки */
-#send { transition: scale .15s, border-radius .15s, box-shadow .15s; }
-#composer.recording #send {
+:is(#send, #attachment-mic) { transition: scale .15s, border-radius .15s, box-shadow .15s; }
+#composer.recording :is(#send, #attachment-mic):not(.recording-mic) { display: none; }
+#composer.recording .recording-mic {
   /* Круг растёт к центру; сдвиг вверх-влево не даёт ему уйти за край экрана */
   position: relative; z-index: 2; border-radius: 50%; scale: 1.8; translate: calc(var(--drag, 0px) - 14px) -14px;
   box-shadow: 0 0 0 5px color-mix(in srgb, var(--engine) 22%, transparent);
@@ -401,6 +418,8 @@ dialog {
 }
 dialog::backdrop { background: rgba(20, 28, 24, .4); }
 dialog h3 { margin-top: 4px; }
+.image-style-engines { display: flex; flex-wrap: wrap; gap: 8px; }
+.image-style-engines button { display: inline-flex; align-items: center; gap: 6px; }
 dialog form { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 12px; }
 #chat-settings { padding: 0; width: min(440px, calc(100vw - 32px)); overflow: hidden; }
 .chat-settings-content { padding: 20px; }
@@ -529,6 +548,45 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .dialog-bar { display: flex; align-items: center; gap: 4px; padding: 8px 10px 8px 20px; border-bottom: 1px solid var(--line); background: var(--paper); }
 .dialog-bar h3 { flex: 1; margin: 0; font-size: 17px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .dialog-bar form { margin: 0; }
+.image-tabs {
+  display: flex; gap: 4px; padding: 6px clamp(12px, 3vw, 24px) 0;
+  border-bottom: 1px solid var(--line); background: var(--paper);
+}
+.image-tabs button {
+  flex: 1; min-height: 44px; padding: 6px 8px; border: 0; border-radius: 0;
+  border-bottom: 2px solid transparent; background: transparent; color: var(--muted);
+}
+.image-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--ink); color: var(--ink); font-weight: 600;
+}
+.image-styles-content {
+  flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain;
+  padding: clamp(12px, 3vw, 24px);
+}
+.image-styles-grid {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: clamp(8px, 2vw, 16px);
+}
+.image-style {
+  display: flex; flex-direction: column; min-width: 0;
+  padding: 0; background: var(--paper); overflow: hidden; text-align: left;
+}
+.image-style img {
+  display: block; width: 100%; aspect-ratio: 16 / 10;
+  object-fit: cover; background: var(--soft);
+}
+.image-style[data-style="pixel-art"] img { image-rendering: pixelated; }
+.image-style[data-style="anime"] img,
+.image-style[data-style="art-nouveau"] img,
+.image-style[data-style="cubism"] img,
+.image-style[data-style="monochrome"] img,
+.image-style[data-style="expressionism"] img { object-position: center 32%; }
+.image-style span { padding: .65em .8em; font-weight: 600; overflow-wrap: anywhere; }
+.image-style:focus-visible { outline-offset: -2px; }
+.image-styles-notes { margin-top: 20px; }
+.image-styles-notes summary { cursor: pointer; color: var(--muted); }
+.image-styles-notes dt { margin-top: 16px; font-weight: 600; }
+.image-styles-notes dd { margin: 4px 0 0; }
 #settings-back { display: none; margin-left: -10px; }
 /* Обычный участник видит только свой аккаунт: окно узкое, без списка и карточки */
 #settings:not(.admin) { width: min(420px, calc(100vw - 32px)); height: fit-content; }

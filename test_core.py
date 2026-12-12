@@ -593,6 +593,29 @@ class Voice(unittest.TestCase):
         from starlette.datastructures import Headers, UploadFile
         return UploadFile(io.BytesIO(body), size=len(body), filename=filename, headers=Headers({"content-type": mime}))
 
+    def test_attachment_without_message(self):
+        owner = {"id": 54, "is_admin": False}
+        chat = core.create_chat(54, "claude", "sonnet")["id"]
+
+        async def send_and_retry():
+            with self.assertRaises(HTTPException) as empty:
+                await app.send(chat, "  ", [], owner)
+            self.assertEqual(empty.exception.status_code, 400)
+            self.assertEqual(core.history(54, chat), [])
+            await app.send(chat, " \n ", [self.upload(b"text", "text/plain", "notes.txt")], owner)
+            await jobs.jobs[(54, chat)].task
+            await app.retry(chat, app.Retry(), owner)
+            await jobs.jobs[(54, chat)].task
+
+        with unittest.mock.patch("jobs.check", return_value=users.settings(54)), \
+                unittest.mock.patch("core.run", wraps=core.run) as run:
+            asyncio.run(send_and_retry())
+        self.assertEqual([call.args[2] for call in run.call_args_list],
+                         ["Вложение: files/from_user/notes.txt", "Вложение: files/general/notes.txt"])
+        visible = core.visible(core.history(54, chat))
+        self.assertEqual([(e["text"], e["files"]) for e in visible if e["kind"] == "user"],
+                         [("", ["notes.txt"])])
+
     def test_voice_flow(self):
         owner = {"id": 40, "is_admin": False}
         meta = core.create_chat(40, "claude", "sonnet")

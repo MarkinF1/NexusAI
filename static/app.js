@@ -12,7 +12,7 @@ const WINDOW = { five_hour: "5 ч", seven_day: "неделя" };
 let me = null, models = null, current = null, stream = null, count = 0, running = false;
 // Тексты текущего ответа ИИ: кнопка «Копировать» под ответом берёт их все разом.
 let turn = [];
-let attachments = [];
+const attachments = new Map();
 
 // A suspended iPhone web app can leave a fetch pending after returning online.
 // Bound both the connection and response body, even if abort itself stalls.
@@ -481,6 +481,9 @@ document.addEventListener("visibilitychange", () => {
 // --- Вход ---
 
 function showLogin() {
+  attachments.clear();
+  const camera = $("#attach-camera");
+  if (camera?.open) camera.close();
   $("#main").hidden = true;
   $("#login").hidden = false;
 }
@@ -813,11 +816,11 @@ $("#add").onclick = (e) => {
   menu.hidden = !menu.hidden;
 };
 
-async function newChat(engine) {
+async function newChat(engine, file) {
   try {
     const chat = await api("/api/chats", { method: "POST", json: { engine } });
-    await loadChats();
-    openChat(chat.id);
+    if (file) attachments.set(chat.id, [file]);
+    await openChat(chat.id);
   } catch (err) { alert(err.message); }
 }
 document.addEventListener("click", () => { $("#add-menu").hidden = true; });
@@ -843,7 +846,10 @@ async function openChat(id, found, { refreshChats = true } = {}) {
     if (chatRequest === request) chatRequest = null;
   }
   if (opening !== chatOpenGen) return false;
+  const camera = $("#attach-camera");
+  if (current?.id !== id && camera?.open) camera.close();
   current = data.chat;
+  showAttachments();
   // WebKit can reject history updates in a restored standalone document.
   // The address bar is optional; opening the actual conversation is not.
   try { history.replaceState(null, "", "#" + id); } catch (err) { console.warn("Could not update chat URL", err); }
@@ -1233,7 +1239,8 @@ function render(ev, feed = $("#feed")) {
       node.append(chips);
     }
     if (ev.text) after = copyBar(ev.text);
-    lastAsk = { text: ev.text, bar: after };
+    else if (ev.files?.length) after = el("div", "msg-actions");
+    lastAsk = { text: ev.text, bar: after, hasFiles: !!ev.files?.length };
   } else if (ev.kind === "text") {
     turnEngine = engine;
     const previous = agyText && agyTextRows.get(feed);
@@ -1365,23 +1372,39 @@ function stopEdit(clear) {
 
 $("#edit-cancel").onclick = () => stopEdit(true);
 
-// Кнопка справа: «стоп» во время ответа, самолётик при тексте в поле, иначе микрофон.
+// Кнопка справа: «стоп» во время ответа, самолётик при готовом сообщении, иначе микрофон.
 const SEND = {
   stop: ["#i-stop", "Остановить"],
   send: ["#i-send", "Отправить"],
   mic: ["#i-mic", "Удерживайте, чтобы записать голосовое"],
 };
+const sendingMessages = new Map();
+
+function canSendFiles() {
+  return editing ? lastAsk?.hasFiles : !!attachments.get(current?.id)?.length;
+}
 
 function updateSend() {
   const send = $("#send");
-  const mode = running ? "stop" : $("#text").value.trim() ? "send" : "mic";
+  const sending = sendingMessages.get(current?.id);
+  const hasText = !!$("#text").value.trim();
+  const hasFiles = canSendFiles();
+  const mode = running ? "stop" : hasText || hasFiles ? "send" : "mic";
   send.dataset.mode = mode;
   send.querySelector("use").setAttribute("href", SEND[mode][0]);
   send.title = SEND[mode][1];
   send.setAttribute("aria-label", send.title);
   send.classList.toggle("stop", mode === "stop");
   // Пока расшифровывается голосовое, беседа занята: ни текста, ни новой записи.
-  send.disabled = mode !== "stop" && !!current && (transcribing.has(current.id) || waiting);
+  send.disabled = !!sending || (mode !== "stop" && !!current && (transcribing.has(current.id) || waiting));
+  const mic = $("#attachment-mic");
+  if (mic) {
+    mic.hidden = mode !== "send" || hasText || !hasFiles || editing || !!fixing;
+    mic.disabled = send.disabled;
+  }
+  const status = $("#send-status");
+  status.hidden = !sending;
+  status.textContent = sending || "";
 }
 
 function setRunning(on) {
@@ -1427,19 +1450,245 @@ function follow() {
 // --- Отправка ---
 
 function showAttachments() {
-  $("#attached").replaceChildren(...attachments.map((f, i) => {
+  const chat = current?.id;
+  const files = attachments.get(chat) || [];
+  $("#attached").replaceChildren(...files.map((f, i) => {
     const chip = el("span", "chip file", f.name + " ✕");
     chip.title = "Убрать";
-    chip.onclick = () => { attachments.splice(i, 1); showAttachments(); };
+    chip.onclick = () => {
+      files.splice(i, 1);
+      if (!files.length) attachments.delete(chat);
+      showAttachments();
+    };
     return chip;
   }));
+  updateSend();
 }
 
-$("#file").onchange = (e) => {
-  attachments.push(...e.target.files);
-  e.target.value = "";
+function addAttachments(files) {
+  if (!current) return;
+  const draft = attachments.get(current.id) || [];
+  draft.push(...files);
+  if (draft.length) attachments.set(current.id, draft);
   showAttachments();
-};
+}
+
+function pickAttachments(e) {
+  addAttachments(e.target.files);
+  e.target.value = "";
+}
+
+$("#file").onchange = pickAttachments;
+
+const attachToggle = $("#attach-toggle");
+if (attachToggle && (navigator.userAgentData?.platform === "Android" || /Android/i.test(navigator.userAgent))) {
+  const sources = $("#attach-sources");
+  const setOpen = (open) => {
+    sources.hidden = !open;
+    attachToggle.setAttribute("aria-expanded", String(open));
+  };
+  $("#attach-native").hidden = true;
+  attachToggle.hidden = false;
+  attachToggle.onclick = () => {
+    const open = sources.hidden;
+    setOpen(open);
+    if (open) sources.querySelector("button").focus({ preventScroll: true });
+  };
+  for (const option of sources.querySelectorAll("[data-file-picker]")) {
+    const input = $(`#${option.dataset.filePicker}`);
+    input.onchange = pickAttachments;
+    option.onclick = () => {
+      setOpen(false);
+      attachToggle.focus({ preventScroll: true });
+      input.click();  // Открываем системный диалог прямо в обработчике жеста.
+    };
+  }
+  for (const option of sources.querySelectorAll("[data-camera]")) {
+    option.onclick = () => {
+      setOpen(false);
+      openAttachmentCamera(option.dataset.camera);
+    };
+  }
+  document.addEventListener("click", (e) => {
+    if (!sources.hidden && !attachToggle.contains(e.target) && !sources.contains(e.target)) setOpen(false);
+  });
+  document.addEventListener("keydown", (e) => {
+    if (sources.hidden || e.key !== "Escape") return;
+    e.preventDefault();
+    setOpen(false);
+    attachToggle.focus({ preventScroll: true });
+  });
+}
+
+function openAttachmentCamera(mode) {
+  const dialog = $("#attach-camera");
+  if (!current || !dialog || dialog.open) return;
+  const chat = current.id;
+  const videoMode = mode === "video";
+  const maxBytes = 50 * 1024 * 1024;
+  const preview = $("#attach-preview");
+  const action = $("#attach-camera-action");
+  const status = $("#attach-camera-status");
+  const help = $("#attach-camera-help");
+  const recovery = $("#attach-camera-recovery");
+  const fallback = $("#attach-camera-files");
+  const video = { facingMode: { ideal: "environment" }, width: { ideal: 1280 }, height: { ideal: 720 } };
+  let stream, recorder;
+  const active = () => dialog.open && dialog.onclose === closeCamera && current?.id === chat;
+
+  function stopCamera() {
+    if (recorder?.state === "recording") recorder.stop();
+    stream?.getTracks().forEach((track) => track.stop());
+    if (preview.srcObject === stream) preview.srcObject = null;
+  }
+
+  function closeCamera() {
+    stopCamera();
+    window.removeEventListener("pagehide", leavePage);
+  }
+
+  function leavePage() {
+    if (dialog.open) dialog.close();
+    stopCamera();
+  }
+
+  function fail(message) {
+    if (!active()) return;
+    if (recorder) recorder.onstop = null;
+    stopCamera();
+    preview.hidden = true;
+    action.hidden = true;
+    help.hidden = true;
+    recovery.hidden = true;
+    fallback.hidden = false;
+    status.textContent = message;
+  }
+
+  function showPermissionRecovery() {
+    if (!active()) return;
+    const permission = videoMode ? "камеру и микрофон" : "камеру";
+    fail(videoMode ? "Браузер не дал доступ к камере или микрофону." : "Браузер не дал доступ к камере.");
+    help.textContent = `Если запроса нет, откройте сайт в браузере, из которого установили веб-приложение, и разрешите ${permission} в настройках сайта. Проверьте также разрешения браузера в Android.`;
+    help.hidden = false;
+    recovery.hidden = false;
+    if (recovery.firstChild) return;
+
+    const control = document.createElement(videoMode ? "usermedia" : "camera");
+    if (typeof control.setConstraints === "function") {
+      control.setConstraints(videoMode ? { video, audio: {} } : video);
+      control.addEventListener(videoMode ? "stream" : "track", () => {
+        openPreview(videoMode ? control.stream : new MediaStream([control.track]));
+      });
+      control.addEventListener("cancel", showPermissionRecovery);
+      control.addEventListener("error", () => {
+        showPermissionRecovery();
+        if (active() && control.error?.name === "NotReadableError") status.textContent = "Не удалось открыть камеру. Возможно, она занята.";
+      });
+      recovery.append(control);
+    } else {
+      const retry = el("button", "", "Запросить доступ снова");
+      retry.type = "button";
+      retry.onclick = requestCamera;
+      recovery.append(retry);
+    }
+  }
+
+  async function openPreview(media) {
+    stream = media;
+    if (!active()) return stopCamera();
+    preview.srcObject = stream;
+    preview.hidden = false;
+    help.hidden = recovery.hidden = fallback.hidden = true;
+    try {
+      await preview.play();
+    } catch {
+      return fail("Не удалось включить предпросмотр камеры.");
+    }
+    if (!active()) return stopCamera();
+    stream.getVideoTracks()[0]?.addEventListener("ended", () => fail("Камера отключилась."), { once: true });
+    status.textContent = "";
+    action.hidden = action.disabled = false;
+  }
+
+  async function requestCamera() {
+    status.textContent = "Открываем камеру…";
+    help.hidden = recovery.hidden = true;
+    try {
+      await openPreview(await navigator.mediaDevices.getUserMedia({ video, audio: videoMode }));
+    } catch (err) {
+      if (err.name === "NotAllowedError" || err.name === "SecurityError") showPermissionRecovery();
+      else fail("Камера недоступна. Возможно, её использует другое приложение.");
+    }
+  }
+
+  function attach(blob) {
+    if (!active()) return;
+    if (!blob?.size) return fail("Не удалось сохранить снимок или запись.");
+    if (blob.size > maxBytes) return fail("Видео больше 50 МБ. Сделайте более короткую запись.");
+    const extension = videoMode ? (blob.type.startsWith("video/mp4") ? "mp4" : "webm") : "jpg";
+    const name = `${videoMode ? "Видео" : "Фото"}-${Date.now()}.${extension}`;
+    addAttachments([new File([blob], name, { type: blob.type })]);
+    dialog.close();
+  }
+
+  dialog.onclose = closeCamera;
+  window.addEventListener("pagehide", leavePage);
+  $("#attach-camera-title").textContent = videoMode ? "Снять видео" : "Сделать фото";
+  preview.hidden = true;
+  action.hidden = false;
+  action.disabled = true;
+  action.textContent = videoMode ? "Начать запись" : "Сделать фото";
+  recovery.replaceChildren();
+  help.hidden = recovery.hidden = fallback.hidden = true;
+  fallback.onclick = () => { dialog.close(); $("#file-media").click(); };
+  status.textContent = "Открываем камеру…";
+  dialog.showModal();
+  if (!navigator.mediaDevices?.getUserMedia || (videoMode && !window.MediaRecorder)) {
+    return fail(window.isSecureContext ? "Камера недоступна в этом браузере." : "Для камеры откройте сайт по HTTPS.");
+  }
+
+  action.onclick = () => {
+    if (!videoMode) {
+      action.disabled = true;
+      const frame = document.createElement("canvas");
+      frame.width = preview.videoWidth;
+      frame.height = preview.videoHeight;
+      if (!frame.width || !frame.height) return fail("Камера ещё не передала изображение.");
+      frame.getContext("2d").drawImage(preview, 0, 0);
+      frame.toBlob(attach, "image/jpeg", 0.9);
+      return;
+    }
+
+    if (recorder?.state === "recording") {
+      action.disabled = true;
+      recorder.stop();
+      return;
+    }
+    const chunks = [];
+    let bytes = 0;
+    try {
+      recorder = new MediaRecorder(stream, { videoBitsPerSecond: 2_000_000 });
+      recorder.ondataavailable = ({ data }) => {
+        if (!data.size) return;
+        bytes += data.size;
+        if (bytes > maxBytes) return fail("Видео больше 50 МБ. Сделайте более короткую запись.");
+        chunks.push(data);
+        if (bytes >= maxBytes - 2 * 1024 * 1024 && recorder.state === "recording") {
+          action.disabled = true;
+          recorder.stop();
+        }
+      };
+      recorder.onstop = () => attach(new Blob(chunks, { type: recorder.mimeType || chunks[0]?.type }));
+      recorder.onerror = () => fail("Не удалось записать видео.");
+      recorder.start(1000);
+      status.textContent = "Идёт запись";
+      action.textContent = "Остановить и прикрепить";
+    } catch {
+      fail("Не удалось начать запись видео.");
+    }
+  };
+  requestCamera();
+}
 
 // Перетаскивание файлов в беседу на компьютере: подсветка поля ввода и вложения как у 📎.
 let dragDepth = 0;
@@ -1468,8 +1717,7 @@ $("#chat").addEventListener("drop", (e) => {
   dragDepth = 0;
   $("#composer").classList.remove("dropping");
   if (!canDrop()) return;
-  attachments.push(...e.dataTransfer.files);
-  showAttachments();
+  addAttachments(e.dataTransfer.files);
   $("#text").focus();
 });
 // Мимо беседы браузер открыл бы файл вместо сайта.
@@ -1480,8 +1728,7 @@ $("#text").addEventListener("paste", (e) => {
   const files = [...e.clipboardData.files];
   if (!files.length) return;
   e.preventDefault();
-  attachments.push(...files);
-  showAttachments();
+  addAttachments(files);
 });
 
 $("#text").addEventListener("input", (e) => {
@@ -1499,12 +1746,14 @@ $("#text").addEventListener("keydown", (e) => {
 
 $("#composer").onsubmit = async (e) => {
   e.preventDefault();
+  if (!current || sendingMessages.has(current.id) || rec) return;
   if (running) {
     await api(`/api/chats/${current.id}/stop`, { method: "POST" }).catch((err) => alert(err.message));
     return;
   }
-  const text = $("#text").value;
-  if (!text.trim()) return;
+  const value = $("#text").value;
+  const text = value.trim() ? value : "";
+  if (!text && !canSendFiles()) return;
   if (editing) {
     $("#send").disabled = true;
     if (await retry(text)) stopEdit(true);
@@ -1527,13 +1776,28 @@ $("#composer").onsubmit = async (e) => {
 // voice — голосовое, расшифровку которого подтвердили: сервер отметит ответ «да».
 async function sendMessage(text, voice) {
   const chat = current.id;
-  const files = [...attachments];
+  if (sendingMessages.has(chat)) return false;
+  const files = [...(attachments.get(chat) || [])];
   const body = new FormData();
   body.append("text", text);
   for (const file of files) body.append("files", file, file.name);
   if (voice) body.append("voice", voice);
-  await api(`/api/chats/${chat}/messages`, { method: "POST", body });
-  attachments = attachments.filter((file) => !files.includes(file));
+  sendingMessages.set(chat, files.length ? "Отправляем сообщение с вложениями…" : "Отправляем сообщение…");
+  updateSend();
+  try {
+    await api(`/api/chats/${chat}/messages`, { method: "POST", body });
+  } catch (err) {
+    if (err.name === "TimeoutError") {
+      throw new Error("Подтверждение отправки не пришло. Черновик сохранён. Проверьте беседу перед повторной отправкой.");
+    }
+    throw err;
+  } finally {
+    sendingMessages.delete(chat);
+    updateSend();
+  }
+  const remaining = (attachments.get(chat) || []).filter((file) => !files.includes(file));
+  if (remaining.length) attachments.set(chat, remaining);
+  else attachments.delete(chat);
   showAttachments();
   if (current?.id !== chat) return false;
   setRunning(true);
@@ -1563,35 +1827,37 @@ function micHint() {
 }
 
 const sendButton = $("#send");
-sendButton.addEventListener("contextmenu", (e) => { if (sendButton.dataset.mode === "mic") e.preventDefault(); });
 // Нажатие на микрофон не отправляет форму: запись — удержанием.
 sendButton.addEventListener("click", (e) => { if (sendButton.dataset.mode === "mic") e.preventDefault(); });
-sendButton.addEventListener("pointerdown", (e) => {
-  if (sendButton.dataset.mode !== "mic" || sendButton.disabled || rec || e.button > 0) return;
-  e.preventDefault();
-  startRecording(e);
-});
-sendButton.addEventListener("pointermove", (e) => {
-  const r = rec;
-  if (!r || e.pointerId !== r.pointer || !r.recorder) return;
-  // Палец уходит влево — кнопка едет за ним, подсказка гаснет; дальше порога — отмена.
-  const dx = Math.min(0, e.clientX - r.x);
-  const limit = Math.min(120, $("#composer .row").clientWidth / 3);
-  sendButton.style.setProperty("--drag", dx + "px");
-  $("#rec").style.setProperty("--fade", String(1 - Math.min(1, -dx / limit)));
-  if (-dx > limit) finishRecording(false);
-});
-sendButton.addEventListener("pointerup", (e) => { if (rec && e.pointerId === rec.pointer) finishRecording(true); });
-sendButton.addEventListener("pointercancel", (e) => { if (rec && e.pointerId === rec.pointer) finishRecording(false); });
+for (const button of [sendButton, $("#attachment-mic")].filter(Boolean)) {
+  button.addEventListener("contextmenu", (e) => { if (button.dataset.mode === "mic") e.preventDefault(); });
+  button.addEventListener("pointerdown", (e) => {
+    if (button.dataset.mode !== "mic" || button.disabled || rec || e.button > 0) return;
+    e.preventDefault();
+    startRecording(e, button);
+  });
+  button.addEventListener("pointermove", (e) => {
+    const r = rec;
+    if (!r || r.button !== button || e.pointerId !== r.pointer || !r.recorder) return;
+    // Палец уходит влево — кнопка едет за ним, подсказка гаснет; дальше порога — отмена.
+    const dx = Math.min(0, e.clientX - r.x);
+    const limit = Math.min(120, $("#composer .row").clientWidth / 3);
+    button.style.setProperty("--drag", dx + "px");
+    $("#rec").style.setProperty("--fade", String(1 - Math.min(1, -dx / limit)));
+    if (-dx > limit) finishRecording(false);
+  });
+  button.addEventListener("pointerup", (e) => { if (rec?.button === button && e.pointerId === rec.pointer) finishRecording(true); });
+  button.addEventListener("pointercancel", (e) => { if (rec?.button === button && e.pointerId === rec.pointer) finishRecording(false); });
+}
 
-async function startRecording(e) {
+async function startRecording(e, button) {
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     alert(window.isSecureContext ? "Этот браузер не умеет записывать звук"
       : "Запись голоса браузер разрешает только по https или на localhost");
     return;
   }
-  const r = rec = { pointer: e.pointerId, x: e.clientX, held: true, chunks: [], levels: [] };
-  try { sendButton.setPointerCapture(e.pointerId); } catch {}
+  const r = rec = { button, pointer: e.pointerId, x: e.clientX, held: true, chunks: [], levels: [] };
+  try { button.setPointerCapture(e.pointerId); } catch {}
   // AudioContext — сразу в жесте: созданный после await iOS держит на паузе.
   const Context = window.AudioContext || window.webkitAudioContext;
   r.ctx = Context ? new Context() : null;
@@ -1622,6 +1888,7 @@ async function startRecording(e) {
   }
   r.started = performance.now();
   $("#composer").classList.add("recording");
+  button.classList.add("recording-mic");
   $("#rec").hidden = false;
   $("#rec-time").textContent = "0:00";
   navigator.vibrate?.(15);
@@ -1656,7 +1923,8 @@ function finishRecording(ok) {
   cancelAnimationFrame(r.frame);
   $("#composer").classList.remove("recording");
   $("#rec").hidden = true;
-  sendButton.style.removeProperty("--drag");
+  r.button.classList.remove("recording-mic");
+  r.button.style.removeProperty("--drag");
   $("#rec").style.removeProperty("--fade");
   if (!r.recorder) {  // разрешение ещё не дали: дорогу освободит startRecording
     if (ok) micHint();
@@ -1837,7 +2105,7 @@ function transcriptNode(ev) {
   fix.title = "Перенести текст в поле ввода, поправить и отправить";
   yes.onclick = async () => {
     yes.disabled = true;
-    try { await sendMessage(ev.text, ev.voice); }
+    try { if (!await sendMessage(ev.text, ev.voice)) yes.disabled = false; }
     catch (err) { yes.disabled = false; alert(err.message); }
   };
   fix.onclick = () => startFix(ev);

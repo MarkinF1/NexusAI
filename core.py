@@ -1551,12 +1551,15 @@ def _fresh_session(uid, meta):
     save_chat(uid, meta)
 
 
-def rewind(uid, meta, text):
+def rewind(uid, meta, text, attachment=None):
     """Убрать из сессии CLI последний ход, если это запрос text. Для claude — флаги
     следующего запуска (--resume-session-at), codex переписываем на месте. Хода
     в сессии нет (CLI упал до записи) — ничего не делаем, None."""
     if not meta["sid"]:
         return None
+    prefixes = (text,) if text else tuple(
+        f"Вложение: files/{folder}/{attachment}" for folder in ("from_user", "general")
+    )
     if meta["engine"] == "claude":
         found = glob.glob(os.path.join(claude_home(uid), "projects", "*", meta["sid"] + ".jsonl"))
         last = None
@@ -1569,7 +1572,7 @@ def rewind(uid, meta, text):
                         continue
                     if _prompt_text(rec) is not None:
                         last = rec
-        if not last or not _prompt_text(last).startswith(text):
+        if not last or not _prompt_text(last).startswith(prefixes):
             return None
         if not last.get("parentUuid"):
             _fresh_session(uid, meta)  # это был первый ход: начинаем сессию заново
@@ -1598,7 +1601,7 @@ def rewind(uid, meta, text):
         if not isinstance(content, str):
             return None
         content = content.removeprefix("<USER_REQUEST>\n")
-        if content != text and not content.startswith(text + "\n"):
+        if content not in prefixes and not content.startswith(tuple(prefix + "\n" for prefix in prefixes)):
             return None
         if len(starts) == 1:
             _fresh_session(uid, meta)
@@ -1639,7 +1642,7 @@ def rewind(uid, meta, text):
     with open(found[0], "rb") as f:
         lines = f.readlines()
     starts = [i for i, line in enumerate(lines) if b'"task_started"' in line and _codex_kind(line) == "task_started"]
-    if not starts or not any(_codex_user(line, text) for line in lines[starts[-1]:]):
+    if not starts or not any(_codex_user(line, prefixes) for line in lines[starts[-1]:]):
         return None
     if len(starts) == 1:
         _fresh_session(uid, meta)

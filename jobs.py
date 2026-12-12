@@ -206,21 +206,26 @@ async def retry(uid, meta, text=None, channel="web"):
     asked = past[at]
     text = asked["text"] if text is None else text
     if not text.strip():
-        raise Refused(400, "Напишите, что сделать")
-    data = check(uid, meta)
-    if (uid, meta["id"]) in jobs:
-        raise Refused(409, "Дождитесь ответа или остановите его")
+        text = ""
     # Вложения после удачного ответа уже в files/general — берём оттуда, картинки снова картинками.
     cwd = Path(core.workspace(uid, meta["id"])) / "files"
-    paths, images = [], []
-    for name in asked.get("files") or []:
+    files = asked.get("files") or []
+    paths = []
+    for name in files:
         path = next((cwd / d / name for d in ("from_user", "general") if (cwd / d / name).is_file()), None)
         if not path:
             continue
         paths.append(f"files/{path.parent.name}/{name}")
-        kind = mimetypes.guess_type(name)[0]
-        if kind in IMAGE_TYPES and path.stat().st_size <= core.MAX_IMAGE:
-            images.append((path.read_bytes(), kind))
+    if not text and not paths:
+        raise Refused(400, "Напишите, что сделать")
+    data = check(uid, meta)
+    if (uid, meta["id"]) in jobs:
+        raise Refused(409, "Дождитесь ответа или остановите его")
+    images = []
+    for path in paths:
+        kind = mimetypes.guess_type(path)[0]
+        if kind in IMAGE_TYPES and (cwd.parent / path).stat().st_size <= core.MAX_IMAGE:
+            images.append(((cwd.parent / path).read_bytes(), kind))
     # Название взято из первого запроса — изменённый первый запрос даёт новое.
     if not any(e.get("kind") == "user" for e in past[:at]) and \
             meta["title"] == asked["text"].strip().replace("\n", " ")[:60]:
@@ -229,7 +234,7 @@ async def retry(uid, meta, text=None, channel="web"):
     if meta.get("handoff") and not any(e.get("kind") == "user" for e in past[boundary + 1:at]):
         meta["handoff"]["pending"] = True
     try:
-        rewind = core.rewind(uid, meta, asked["text"])
+        rewind = core.rewind(uid, meta, asked["text"], files[0] if files else None)
     except RuntimeError as exc:
         raise Refused(409, str(exc)) from exc
     core.append_history(uid, meta["id"], {"kind": "retry", "ts": time.time()})
