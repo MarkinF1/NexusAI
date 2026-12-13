@@ -282,6 +282,14 @@ def get_chat(chat: str, user=Depends(current_user), before: int | None = None, l
             "transcribing": jobs.transcribing[(user["id"], chat)] > 0}
 
 
+@app.post("/api/chats/{chat}/limits")
+async def refresh_chat_limits(chat: str, user=Depends(current_user)):
+    engine = own_chat(user, chat)["engine"]
+    if engine in users.available(users.settings(user["id"])) and not jobs.draining():
+        await usage.refresh_for_chat(engine)
+    return me(user)
+
+
 class Retry(BaseModel):
     text: str | None = None  # изменённый запрос; нет — тот же
 

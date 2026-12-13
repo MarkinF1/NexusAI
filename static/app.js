@@ -706,17 +706,21 @@ async function showSize() {
   $("#compact-bar").hidden = !compactOffer || running;
 }
 
-async function refreshMe(refreshCatalog = true) {
+let meRefreshGen = 0;
+
+async function refreshMe(refreshCatalog = true, chat = null) {
+  const generation = ++meRefreshGen;
   const [user, availableModels] = await Promise.all([
-    api("/api/me"),
+    chat ? api(`/api/chats/${chat}/limits`, { method: "POST" }) : api("/api/me"),
     refreshCatalog ? api("/api/models").catch(() => null) : Promise.resolve(null),
   ]);
-  if (user.id === me?.id) user.disk.used = me.disk.used;
+  if (generation !== meRefreshGen || user.id !== me?.id) return;
+  user.disk.used = me.disk.used;
   me = user;
   if (availableModels) models = availableModels;
   showMe();
   if (current && availableModels) showHeader();
-  refreshDisk();
+  if (refreshCatalog || !chat) refreshDisk();
 }
 
 async function refreshDisk() {
@@ -885,6 +889,7 @@ async function openChat(id, found, { refreshChats = true } = {}) {
     setTimeout(() => { if (current?.id === id && feedGen === gen) openChat(id); }, 2500);
   }
   showHeader();
+  refreshMe(false, id).catch(() => {});
   const inTg = !!current.tg && !current.tg.moved;
   $("#composer").hidden = inTg;
   $("#tg-bar").hidden = !inTg;
@@ -1425,30 +1430,34 @@ function setRunning(on) {
 
 function follow() {
   const chat = current.id;
-  stream = new EventSource(`/api/chats/${chat}/events?start=${count}`);
-  stream.onmessage = (e) => {
+  const events = stream = new EventSource(`/api/chats/${chat}/events?start=${count}`);
+  events.onmessage = (e) => {
+    if (stream !== events) return;
     const ev = JSON.parse(e.data);
     if (ev.kind === "title" && current?.id === chat) {
       current.title = ev.title;
       $("#title").textContent = ev.title;
       loadChats();
     }
-    if (ev.kind === "engine_changed") { stream.close(); stream = null; openChat(chat); return; }
+    if (ev.kind === "engine_changed") { events.close(); stream = null; openChat(chat); return; }
     render(ev);
     count++;
     scrollDown();
   };
-  stream.addEventListener("end", () => {
-    stream.close();
+  events.addEventListener("end", () => {
+    if (stream !== events) return;
+    events.close();
     stream = null;
     setRunning(false);
     loadChats();
-    refreshMe();
+    // У Claude снимок приходит с ответом, Gemini опрашивается перед закрытием ответа.
+    refreshMe(true, current.engine === "codex" ? chat : null).catch(() => {});
     showSize();
   });
-  stream.onerror = () => {
+  events.onerror = () => {
     // Сеть моргнула или вкладка спала: перечитываем беседу, ответ на сервере идёт дальше.
-    stream.close();
+    if (stream !== events) return;
+    events.close();
     stream = null;
     setTimeout(() => { if (current?.id === chat) openChat(chat); }, 3000);
   };

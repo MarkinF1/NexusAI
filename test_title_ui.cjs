@@ -5,13 +5,16 @@ const vm = require('node:vm');
 const source = fs.readFileSync(__dirname + '/static/app.js', 'utf8');
 const header = {textContent: 'Первый запрос'};
 let reloads = 0;
+const limitRefreshes = [];
 const context = {
-  current: {id: 'first', title: 'Первый запрос'}, count: 1,
+  current: {id: 'first', engine: 'codex', title: 'Первый запрос'}, count: 1,
   $: () => header, loadChats() { reloads++; },
-  render() {}, scrollDown() {},
+  render() {}, scrollDown() {}, setRunning() {}, showSize() {},
+  async refreshMe(catalog, chat) { limitRefreshes.push([catalog, chat]); },
   EventSource: class {
     constructor() { this.handlers = {}; }
     addEventListener(kind, fn) { this.handlers[kind] = fn; }
+    close() {}
   },
 };
 vm.createContext(context);
@@ -22,8 +25,17 @@ assert.equal(context.current.title, 'Настройка сервера');
 assert.equal(header.textContent, 'Настройка сервера');
 assert.equal(reloads, 1);
 assert.equal(context.count, 2, 'title events must advance the raw SSE cursor');
-context.current = {id: 'second', title: 'Другая беседа'};
-context.stream.onmessage({data: JSON.stringify({kind: 'title', title: 'Устаревшее название'})});
+const first = context.stream;
+context.current = {id: 'second', engine: 'claude', title: 'Другая беседа'};
+context.follow();
+first.onmessage({data: JSON.stringify({kind: 'title', title: 'Устаревшее название'})});
+first.handlers.end();
 assert.equal(context.current.title, 'Другая беседа');
 assert.equal(reloads, 1, 'stale stream must not update another chat');
+assert.deepEqual(limitRefreshes, []);
+context.stream.handlers.end();
+context.current = {id: 'first', engine: 'codex'};
+context.follow();
+context.stream.handlers.end();
+assert.deepEqual(limitRefreshes, [[true, null], [true, 'first']], 'completion refreshes the account and refetches ChatGPT quota');
 console.log('PASS: auto-title header/list refresh, raw SSE cursor and stale chat protection');

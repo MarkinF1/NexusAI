@@ -1655,6 +1655,35 @@ class Accounting(unittest.TestCase):
     def point(self, percent, window="five_hour", resets=None):
         return {"kind": "limits", "window": window, "percent": percent, "resets_at": resets or self.R5}
 
+    def test_chat_limits_refresh(self):
+        self.keep_snapshot()
+        owner = {"id": 55}
+        chat = core.create_chat(55, "codex", "gpt-6-terra")["id"]
+        fetch = unittest.mock.Mock(return_value={"five_hour": (42, self.R5)})
+
+        async def open_chats():
+            return await asyncio.gather(app.refresh_chat_limits(chat, owner), app.refresh_chat_limits(chat, owner))
+
+        with unittest.mock.patch.dict(usage.FETCH, {"codex": fetch}), \
+                unittest.mock.patch("users.available", return_value={"codex": []}):
+            with self.assertRaises(HTTPException) as missing:
+                asyncio.run(app.refresh_chat_limits(chat, {"id": 56}))
+            self.assertEqual(missing.exception.status_code, 404)
+            for result in asyncio.run(open_chats()):
+                self.assertEqual(result["limits"]["codex"]["five_hour"]["share"], 42)
+            fetch.assert_called_once_with()
+            fetch.side_effect = OSError("offline")
+            result = asyncio.run(app.refresh_chat_limits(chat, owner))
+            self.assertEqual(result["limits"]["codex"]["five_hour"]["share"], 42)
+
+            def slow_fetch():
+                usage.store("codex", {"five_hour": (50, self.R5)})
+                return {"five_hour": (43, self.R5)}
+
+            fetch.side_effect = slow_fetch
+            result = asyncio.run(app.refresh_chat_limits(chat, owner))
+            self.assertEqual(result["limits"]["codex"]["five_hour"]["share"], 50)
+
     def test_charge(self):
         data = users.clean({"engines": {"claude": {"limit_5h": 10}}})
         now = time.time()

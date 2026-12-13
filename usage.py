@@ -156,13 +156,16 @@ async def agy_points():
 FETCH = {"codex": fetch_codex, "agy": fetch_agy}
 failing = set()
 _write_lock = threading.Lock()
+_chat_refreshes = {}
 
 
-def store(engine, found):
+def store(engine, found, *, started=None):
     with _write_lock:
         snapshot = _load(global_path())
         shared = snapshot.setdefault(engine, {})
         for window, (percent, resets) in found.items():
+            if started is not None and shared.get(window, {}).get("seen", 0) > started:
+                continue  # пока CLI отвечал, мог завершиться запрос и записать более свежий снимок
             shared[window] = {"percent": percent, "resets_at": resets, "seen": time.time()}
         _save(global_path(), snapshot)
 
@@ -187,6 +190,7 @@ def refresh(engine):
     with core.engine_auth_locks[engine]:
         if engine in core.engine_logouts:
             return False
+        started = time.time()
         try:
             found = fetch()
         except Exception as e:
@@ -196,8 +200,25 @@ def refresh(engine):
             return False
         failing.discard(engine)
         if found:
-            store(engine, found)
+            store(engine, found, started=started)
         return bool(found)
+
+
+async def refresh_for_chat(engine):
+    """Вкладки могут одновременно запросить квоту одной подписки."""
+    if engine not in FETCH:
+        return
+
+    async def read():
+        try:
+            await asyncio.to_thread(refresh, engine)
+        finally:
+            _chat_refreshes.pop(engine, None)
+
+    task = _chat_refreshes.get(engine)
+    if task is None:
+        task = _chat_refreshes[engine] = asyncio.create_task(read())
+    await asyncio.shield(task)
 
 
 async def poll():

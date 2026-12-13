@@ -40,7 +40,7 @@ class Node {
 }
 
 function fixture() {
-  const feed = new Node('div'), nodes = new Map([['#feed', feed]]), requests = [], pending = [];
+  const feed = new Node('div'), nodes = new Map([['#feed', feed]]), requests = [], pending = [], limitRefreshes = [];
   const context = {AbortController, console, current: null, stream: null, count: 0, turn: [], feedGen: 0, waiting: false,
     compactOffer: false, fixing: null, transcribing: new Map(),
     NAME: {codex: 'Codex', claude: 'Claude'}, history: {replaceState() {}},
@@ -54,6 +54,7 @@ function fixture() {
     marked: {parse: text => text}, DOMPurify: {sanitize: text => text},
     api: url => { requests.push(url); return new Promise((resolve, reject) => pending.push({resolve, reject})); },
     pauseVoice() {}, lastChat() {}, side() {}, showAttachments() {}, stopEdit() {}, showHeader() {}, showSize() {},
+    async refreshMe(catalog, chat) { limitRefreshes.push([catalog, chat]); },
     setRunning() {}, loadChats() {}, scrollDown() {}, setTimeout() {},
     alert: message => assert.fail(message),
     follow: () => { context.followAt = context.count; },
@@ -65,7 +66,7 @@ function fixture() {
   const page = (before, text = 'latest') => ({chat: {id: 'chat', engine: 'codex'},
     history: [{kind: 'user', text}, {kind: 'text', text: 'answer ' + text}, {kind: 'done'}],
     before, total: 120, running: true});
-  return {c: context, feed, pending, requests, page};
+  return {c: context, feed, pending, requests, page, limitRefreshes};
 }
 
 (async () => {
@@ -73,6 +74,7 @@ function fixture() {
   const opened = f.c.openChat('chat', undefined, {refreshChats: false});
   f.pending.shift().resolve(f.page(90));
   await opened;
+  assert.deepEqual(f.limitRefreshes, [[false, 'chat']], 'opening the chat refreshes its limits');
   assert.equal(f.c.followAt, 120, 'SSE must start after all raw events, not the page size');
   assert.ok(f.c.$('#history-more'));
   f.feed.scrollTop = 45;
@@ -100,6 +102,7 @@ function fixture() {
   stale.pending[0].resolve(stale.page(90, 'stale'));
   await a;
   assert.equal(stale.c.current.id, 'b');
+  assert.deepEqual(stale.limitRefreshes, [[false, 'b']], 'only the active chat triggers a refresh');
   assert.ok(!stale.feed.children.some(n => n.textContent === 'stale'));
 
   const failure = fixture();
