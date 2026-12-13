@@ -166,10 +166,6 @@
   const tabs = [...dialog.querySelectorAll('[role="tab"]')];
   const collections = [trending, templates, styles];
 
-  picker.addEventListener("close", () => {
-    if (!picker.returnValue) dialog.showModal();
-  });
-
   function chooseEngine(name, prompt) {
     $("#image-style-engine-title").textContent = `${name} · Выберите ИИ`;
     const choices = me.engines.map((engine) => {
@@ -178,14 +174,13 @@
       button.append(engineLabel(engine));
       button.onclick = () => {
         if (!picker.open) return;
-        picker.close(engine);
+        picker.close();
+        dialog.close();
         return newChat(engine, new File([prompt + "\n"], name + ".txt", { type: "text/plain" }));
       };
       return button;
     });
     $("#image-style-engines").replaceChildren(...(choices.length ? choices : [el("p", "muted", "Нет доступных ИИ")]));
-    picker.returnValue = "";
-    dialog.close();
     picker.showModal();
   }
 

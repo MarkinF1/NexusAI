@@ -315,7 +315,7 @@ function browser() {
   const picker = styles.c.$('#image-style-engine');
   card.onclick();
   assert.equal(picker.open,true);
-  assert.equal(styles.c.$('#image-styles').open,false,'only one dialog is modal at a time');
+  assert.equal(styles.c.$('#image-styles').open,true,'gallery stays open behind the engine picker');
   assert.deepEqual(Array.from(styles.c.$('#image-style-engines').children, b=>b.children[0]),['codex','agy']);
   picker.close();
   assert.equal(styles.c.$('#image-styles').open,true);
