@@ -598,20 +598,25 @@ function when(ts) {
   return ts ? new Date(ts * 1000).toLocaleString("ru", { dateStyle: "short", timeStyle: "short" }) : "—";
 }
 
-// Полоса расхода: заполнение — потрачено, риска — лимит пользователя.
-function meter(name, used, limit, text) {
-  const row = el("div", "meter" + (limit && used >= limit ? " over" : ""));
-  const bar = el("div", "bar");
-  const fill = el("i");
-  fill.style.width = Math.min(used, 100) + "%";
-  bar.append(fill);
-  if (limit && limit < 100) {
-    const tick = el("b");
-    tick.style.left = limit + "%";
-    bar.append(tick);
+function meter(name, remaining, text) {
+  const row = el("div", "meter" + (remaining === 0 ? " over" : ""));
+  row.append(el("span", "", name), el("span", "value", text));
+  if (remaining != null) {
+    const bar = el("div", "bar");
+    const fill = el("i");
+    fill.style.width = percent(remaining);
+    bar.append(fill);
+    row.append(bar);
   }
-  row.append(el("span", "", name), el("span", "value", text), bar);
   return row;
+}
+
+function freeDisk(used, quota) {
+  return Math.max(0, quota - used);
+}
+
+function diskQuotaText(used, quota) {
+  return quota ? `Свободно ${size(freeDisk(used, quota))} из ${size(quota)}` : size(used);
 }
 
 // Диск внизу панели, лимиты сети — в шапке беседы, плашка над полем ввода.
@@ -624,22 +629,21 @@ function showMe() {
   const diskBlock = el("div", "budget");
   diskBlock.append(disk.used == null
     ? el("span", "muted", "Диск: подсчёт…")
-    : disk.quota
-    ? meter("Диск", disk.used / disk.quota * 100, 100, `${size(disk.used)} из ${size(disk.quota)}`)
-    : meter("Диск", 0, 0, size(disk.used)));
+    : meter("Диск", disk.quota ? freeDisk(disk.used, disk.quota) / disk.quota * 100 : null,
+      diskQuotaText(disk.used, disk.quota)));
   $("#quota").replaceChildren(diskBlock);
   showLimits();
 }
 
 // Лимиты сети открытой беседы: сначала 5-часовое окно, под ним недельное.
 const percent = (n) => `${Math.round(n * 100) / 100}%`;
+const remainingPercent = (used) => Math.max(0, Math.min(100, 100 - used));
 
-// Полоса — сколько своей части окна уже нет: своими запросами или потому, что подписки
-// осталось меньше, чем положено по лимиту.
-function shareText(x) {
+function limitText(x) {
+  const remaining = percent(remainingPercent(x.share));
   return x.limit < 100
-    ? `Ваша часть — ${x.limit}% подписки. Вы потратили ${percent(x.used)}, подписка занята на ${percent(x.subscription)}.`
-    : `Без лимита: занятость всей подписки. Вы потратили ${percent(x.used)}.`;
+    ? `Осталось ${remaining} личной квоты (лимит — ${x.limit}% подписки)`
+    : `Осталось ${remaining} подписки`;
 }
 
 // Плашка «лимит исчерпан» — только про сеть открытой беседы и в её цвете.
@@ -655,8 +659,11 @@ function showLimits() {
     const reset = x.resets_at ? new Date(x.resets_at * 1000).toLocaleString("ru", {
       day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
     }) : "неизвестен";
-    const row = meter(`${WINDOW[w]} · сброс ${reset}`, x.share, 100, percent(x.share));
-    row.title = `${shareText(x)} Сброс ${when(x.resets_at)}`;
+    const remaining = remainingPercent(x.share);
+    const row = meter(`${WINDOW[w]} · сброс ${reset}`, remaining, `Осталось ${percent(remaining)}`);
+    row.title = `${limitText(x)}.`;
+    if (x.limit < 100) row.title += ` Во всей подписке осталось ${percent(remainingPercent(x.subscription))}.`;
+    row.title += ` Сброс ${when(x.resets_at)}`;
     return row;
   }) : []));
   const banner = $("#banner");
@@ -2800,6 +2807,7 @@ const TABS = { info: "Информация", memory: "Память", access: "Д
 
 function showCard() {
   const { user, settings, stats } = card;
+  const quota = settings.quota_mb * 2 ** 20;
   const tabs = el("nav", "tabs");
   for (const [id, name] of Object.entries(TABS)) {
     const b = el("button", id === cardTab ? "active" : "", name);
@@ -2817,20 +2825,21 @@ function showCard() {
     const t = el("table", "info");
     t.append(row("Бесед", stats.chats), row("Сообщений", stats.messages),
       row("Отвечает сейчас", stats.running || "нет"), row("Последняя активность", when(stats.last)),
-      row("Диск", size(stats.disk.total)), row("Telegram", user.tg ? user.tg.name : "не привязан"));
+      row("Диск", diskQuotaText(stats.disk.total, quota)), row("Telegram", user.tg ? user.tg.name : "не привязан"));
     for (const engine of Object.keys(card.catalog)) {
       const x = stats.limits[engine];
       for (const w of Object.keys(WINDOW)) {
         t.append(row(engineLabel(engine, `${NAME[engine]}, ${WINDOW[w]}`),
-          `части использовано ${percent(x[w].share)}: потратил ${percent(x[w].used)} подписки из ${x[w].limit}%`
+          limitText(x[w])
           + (x[w].resets_at ? `, сброс ${when(x[w].resets_at)}` : "")));
       }
       t.append(row(engineLabel(engine, `${NAME[engine]}, токенов всего`), `вход ${x.tokens.in.toLocaleString("ru")}, выход ${x.tokens.out.toLocaleString("ru")}`));
       const g = card.subscription[engine];
-      if (g) t.append(row(engineLabel(engine, `${NAME[engine]}, подписка целиком`),
-        Object.keys(WINDOW).filter((w) => g[w]).map((w) => `${WINDOW[w]} ${g[w].percent}%`).join(", ")));
+      if (g) t.append(row(engineLabel(engine, `${NAME[engine]}, остаток подписки`),
+        Object.keys(WINDOW).filter((w) => g[w])
+          .map((w) => `${WINDOW[w]} ${percent(remainingPercent(x[w].subscription))}`).join(", ")));
     }
-    panel.append(t, el("p", "muted", "Расход — сдвиг общих процентов подписки за время запросов пользователя, точность около 1%. Использование подписки мимо сайта (бот, свой CLI) в момент запроса тоже попадает в расход. «Части использовано» учитывает и чужой расход: если подписки осталось меньше, чем положено пользователю по лимиту, ему доступен только остаток."));
+    panel.append(t, el("p", "muted", "Остаток личной квоты ограничен остатком общей подписки. На общую подписку влияют запросы других профилей, бота и CLI. Точность оценки около 1%."));
     const actions = el("div", "actions");
     const pw = el("button", "", "Сменить пароль");
     pw.onclick = async () => {
@@ -2856,15 +2865,16 @@ function showCard() {
   }
 
   if (cardTab === "memory") {
-    const d = stats.disk, quota = settings.quota_mb * 2 ** 20;
+    const d = stats.disk;
     const t = el("table", "info");
-    t.append(row("Занято всего", size(d.total) + (quota ? ` из ${size(quota)}` : "")),
+    t.append(row(quota ? "Диск" : "Занято всего", diskQuotaText(d.total, quota)),
       row("Сессии и история", size(d.sessions)), row("Файлы и память модели", size(d.files)));
     panel.append(t);
     if (quota) {
       const bar = el("progress");
       bar.max = quota;
-      bar.value = Math.min(d.total, quota);
+      bar.value = freeDisk(d.total, quota);
+      bar.setAttribute("aria-label", "Остаток места на диске");
       panel.append(bar);
     }
     panel.append(numberField("Лимит, МБ (0 — без лимита):", settings.quota_mb, (v) => { settings.quota_mb = v; }),

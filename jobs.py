@@ -146,7 +146,7 @@ def room(uid, data, incoming):
     if quota and incoming:
         used = usage.disk(uid)["total"]
         if used + incoming > quota:
-            raise Refused(507, f"Память закончилась: занято {human(used)} из {human(quota)}, "
+            raise Refused(507, f"Недостаточно места: свободно {human(max(0, quota - used))} из {human(quota)}, "
                                f"а файлы весят {human(incoming)}. Удалите ненужные беседы "
                                "или попросите администратора увеличить лимит.")
 

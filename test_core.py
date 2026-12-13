@@ -1683,14 +1683,14 @@ class Accounting(unittest.TestCase):
         self.assertEqual(second["five_hour"]["subscription"], 60)
         self.assertEqual(second["five_hour"]["resets_at"], self.R5)  # сброс — от подписки, своих трат нет
         self.assertEqual(usage.summary(25, data)["codex"]["seven_day"]["share"], 0)
-        self.assertIn("60% из 60%", usage.check(24, "codex", data))
+        self.assertIn("осталось 0%", usage.check(24, "codex", data))
         self.assertIsNone(usage.check(25, "codex", data))
         self.assertEqual(usage.summary(26, free)["codex"]["five_hour"]["share"], 60)  # без лимита — вся подписка
         # Подписка кончилась целиком: второму не осталось ничего, хотя сам он не тратил.
         usage.charge(25, "codex", [self.point(60), self.point(100)], time.time())
         usage._save(usage.user_path(25), {})
-        self.assertIn("вашей части не осталось", usage.check(25, "codex", data))
-        self.assertIn("вашей части не осталось", usage.check(26, "codex", free))
+        self.assertIn("осталось 0%", usage.check(25, "codex", data))
+        self.assertIn("осталось 0%", usage.check(26, "codex", free))
         # Окно сбросилось — части снова целые.
         snapshot = usage._load(usage.global_path())
         snapshot["codex"]["five_hour"]["resets_at"] = time.time() - 1
@@ -1726,7 +1726,7 @@ class Accounting(unittest.TestCase):
         self.assertEqual(usage.subscription(snap, "codex", "five_hour"), (7.0, self.R5))
         self.assertEqual(usage.subscription(snap, "codex", "seven_day"), (100.0, self.RW))
         data = users.clean({})
-        self.assertIn("вашей части не осталось", usage.over(usage.summary(27, data)["codex"]))
+        self.assertIn("осталось 0%", usage.over(usage.summary(27, data)["codex"]))
 
         with unittest.mock.patch.object(usage, "_codex_rate_limits", new=unittest.mock.AsyncMock(side_effect=OSError("offline"))):
             self.assertFalse(usage.refresh("codex"))

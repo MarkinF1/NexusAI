@@ -189,6 +189,47 @@ function browser() {
   assert.equal(submitted[0][1].get('files').name,'photo.jpg');
   assert.equal(send.dataset.mode,'stop');
   assert.equal(composer.c.$('#attached').childElementCount,0);
+  const limits = browser();
+  const windows = {
+    five_hour:{share:33.33, used:0, limit:60, subscription:60},
+    seven_day:{share:100, used:10, limit:100, subscription:100},
+    tokens:{in:0, out:0},
+  };
+  Object.assign(limits.c, {
+    el:(...args)=>Object.assign(new Node(...args),{style:{}}),
+    current:{engine:'codex'}, NAME:{codex:'ChatGPT'}, WINDOW:{five_hour:'5 ч',seven_day:'неделя'},
+    me:{id:1, disk:{used:2**20, quota:4*2**20}, limits:{codex:windows}},
+    engineLabel:(_,name)=>name,
+    cardTab:'info', card:{
+      user:{id:1,name:'Владелец'}, settings:{quota_mb:4},
+      stats:{limits:{codex:windows},disk:{total:2**20,sessions:2**20,files:0}},
+      catalog:{codex:[]}, subscription:{codex:{five_hour:{percent:60},seven_day:{percent:100}}},
+    },
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('function size('),source.indexOf('let compactOffer =')) +
+    source.slice(source.indexOf('function changed('),source.indexOf('$("#user-new").onclick')),
+    limits.c
+  );
+  limits.c.showMe();
+  const [fiveHours, week] = limits.c.$('#limits').children;
+  assert.equal(fiveHours.children[1].textContent,'Осталось 66.67%');
+  assert.equal(fiveHours.children[2].children[0].style.width,'66.67%');
+  assert.match(fiveHours.title,/Во всей подписке осталось 40%/);
+  assert.equal(week.children[1].textContent,'Осталось 0%');
+  assert.equal(week.children[2].children[0].style.width,'0%');
+  assert.equal(limits.c.$('#banner').hidden,false);
+  const diskMeter = limits.c.$('#quota').children[0].children[0];
+  assert.equal(diskMeter.children[1].textContent,'Свободно 3.0 МБ из 4.0 МБ');
+  assert.equal(diskMeter.children[2].children[0].style.width,'75%');
+  limits.c.showCard();
+  const rows = limits.c.$('#card').children[1].children[1].children;
+  assert.ok(rows.some(row=>row.children[1].textContent.startsWith('Осталось 66.67% личной квоты')));
+  assert.ok(rows.some(row=>row.children[1].textContent === '5 ч 40%, неделя 0%'));
+  limits.c.cardTab = 'memory';
+  limits.c.numberField = label => new Node('label','',label);
+  limits.c.showCard();
+  assert.equal(limits.c.$('#card').children[1].children[2].value,3*2**20);
   const styles = browser();
   const created = [];
   const sections = ['trending', 'templates', 'styles'];

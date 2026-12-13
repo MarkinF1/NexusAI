@@ -316,10 +316,7 @@ def over(state):
         if w["share"] < 100:
             continue
         reset = time.strftime("%d.%m %H:%M", time.localtime(w["resets_at"])) if w["resets_at"] else "—"
-        if w["used"] >= w["limit"]:
-            return f"Лимит {NAMES[window]} исчерпан ({w['used']:g}% из {w['limit']}%), сброс {reset}"
-        return (f"Лимит {NAMES[window]} исчерпан: подписка занята на {w['subscription']:g}%, "
-                f"вашей части не осталось, сброс {reset}")
+        return f"Лимит {NAMES[window]} исчерпан: осталось 0%, сброс {reset}"
     return None
 
 
