@@ -33,7 +33,7 @@ class Node {
 function browser() {
   const nodes = new Map();
   const c = {$: id => { if(!nodes.has(id))nodes.set(id,new Node('div')); return nodes.get(id); },
-    el: (...args)=>new Node(...args), KINDS:[],kindOf:()=> 'other',baseName:p=>p,filesWord:n=>`${n} files`,size:n=>`${n}`,
+    el: (...args)=>new Node(...args), KINDS:[],kindOf:()=> 'other',baseName:p=>p.split('/').pop(),filesWord:n=>`${n} files`,size:n=>`${n}`,
     console:{error() {}}, Set, confirm:()=>false,
   };
   vm.createContext(c);
@@ -75,6 +75,31 @@ function browser() {
   finish([{path:'memory.md',size:12}]);await loading;
   assert.equal(files.c.$('#library-list').children[0].textContent,'memory.md');
   assert.equal(files.dialog.attributes['aria-busy'],undefined);
+
+  const samples = [
+    {path:'z/А.txt',mtime:3,size:2}, {path:'a/Б2.txt',mtime:1,size:3}, {path:'a/Б10.txt',mtime:2,size:1},
+  ];
+  const sort=files.c.$('#library-sort');
+  const order=()=>files.c.$('#library-list').children.map(n=>n.textContent);
+  files.b.open(samples);
+  for(const [mode,indices] of Object.entries({
+    newest:[0,2,1],oldest:[1,2,0],az:[0,1,2],za:[2,1,0],largest:[1,0,2],smallest:[2,0,1],
+  })) {
+    sort.value=mode;
+    sort.onchange();
+    assert.deepEqual(order(),indices.map(i=>samples[i].path),mode);
+  }
+  files.b.select(true);
+  files.b.picked.add(samples[1].path);
+  files.c.$('#library-search').value='б';
+  sort.value='az';
+  sort.onchange();
+  assert.deepEqual(order(),['a/Б2.txt','a/Б10.txt']);
+  assert.ok(files.b.picked.has(samples[1].path));
+  files.dialog.close();
+  files.b.open(samples);
+  assert.equal(sort.value,'newest');
+  assert.deepEqual(order(),['z/А.txt','a/Б10.txt','a/Б2.txt']);
 
   let late;
   const old=files.b.load(()=>new Promise(resolve=>{late=resolve;}));

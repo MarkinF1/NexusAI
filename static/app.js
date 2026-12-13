@@ -2204,7 +2204,7 @@ function plural(n, one, few, many) {
 }
 const filesWord = (n) => `${n} ${plural(n, "файл", "файла", "файлов")}`;
 
-// Окно с плитками файлов: поиск по имени, фильтр по типу и режим «Выбрать» с
+// Окно с плитками файлов: поиск по имени, сортировка, фильтр по типу и режим «Выбрать» с
 // удалением пачкой. Одно и то же для «Файлов беседы» и библиотеки; id элементов —
 // `${id}-search`, `${id}-kind`, `${id}-select`, `${id}-list`, `${id}-bar`…
 // spec: card(f) — плитка, empty — текст пустого окна, remove(files) — удалить на
@@ -2214,6 +2214,29 @@ function fileBrowser(id, spec) {
   const dialog = $(`#${id}`);
   const b = { items: [], picked: new Set(), selecting: false };
   let loadingGeneration = 0;
+
+  const sort = $$("sort");
+  const names = new Intl.Collator("ru", { numeric: true, sensitivity: "accent" });
+  const orders = {
+    newest: ["Дата — сначала новые", (a, b) => b.mtime - a.mtime],
+    oldest: ["Дата — сначала старые", (a, b) => a.mtime - b.mtime],
+    az: ["Название — от А до Я", (a, b) => names.compare(baseName(a.path), baseName(b.path))],
+    za: ["Название — от Я до А", (a, b) => names.compare(baseName(b.path), baseName(a.path))],
+    largest: ["Размер — сначала большие", (a, b) => b.size - a.size],
+    smallest: ["Размер — сначала маленькие", (a, b) => a.size - b.size],
+  };
+  for (const [value, [label]] of Object.entries(orders)) {
+    const option = el("option", "", label);
+    option.value = value;
+    sort.append(option);
+  }
+
+  function sortFiles() {
+    const [label, compare] = orders[sort.value];
+    sort.title = "Сортировка: " + label;
+    b.items.sort((a, b) => compare(a, b) || b.mtime - a.mtime || names.compare(a.path, b.path));
+    $$("list").scrollTop = 0;
+  }
 
   // Типы — только те, что есть, с числом файлов; выбранный сохраняется, пока такие есть.
   function fillKinds() {
@@ -2290,8 +2313,10 @@ function fileBrowser(id, spec) {
 
   b.open = (items) => {
     loadingGeneration++;
-    b.items = items;
-    $$("search").disabled = $$("kind").disabled = false;
+    b.items = items.slice();
+    sort.value = "newest";
+    sortFiles();
+    $$("search").disabled = $$("kind").disabled = sort.disabled = false;
     $$("search").value = "";
     $$("kind").value = "";
     fillKinds();
@@ -2306,7 +2331,7 @@ function fileBrowser(id, spec) {
     const generation = loadingGeneration;
     const live = () => generation === loadingGeneration && dialog.open;
     dialog.setAttribute("aria-busy", "true");
-    $$("search").disabled = $$("kind").disabled = true;
+    $$("search").disabled = $$("kind").disabled = sort.disabled = true;
     $$("list").replaceChildren(el("li", "muted", "Загрузка файлов…"));
     $$("total").textContent = "Загрузка…";
     try {
@@ -2332,6 +2357,10 @@ function fileBrowser(id, spec) {
 
   $$("search").oninput = b.show;
   $$("kind").onchange = b.show;
+  sort.onchange = () => {
+    sortFiles();
+    b.show();
+  };
   $$("select").onclick = () => b.select(!b.selecting);
   dialog.addEventListener("close", () => {
     loadingGeneration++;

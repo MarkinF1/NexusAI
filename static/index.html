@@ -16,10 +16,10 @@
 <meta name="theme-color" content="#222225" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
 <link rel="preload" href="vendor/fonts/golos-text-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=20261213-limit-tabs">
+<link rel="stylesheet" href="style.css?v=20261213-file-grid">
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
-<script src="app.js?v=20261213-limit-tabs" defer></script>
+<script src="app.js?v=20261213-file-sort" defer></script>
 <script src="image-styles.js?v=20261212-image-descriptions" defer></script>
 </head>
 <body>
@@ -48,6 +48,7 @@
   <symbol id="i-check" viewBox="0 0 24 24"><path d="M5 12.5l4.5 4.5L19 7.5"/></symbol>
   <symbol id="i-edit" viewBox="0 0 24 24"><path d="M14.5 5.5l4 4M4.5 19.5l1-4.5L15.8 4.7a1.4 1.4 0 0 1 2 0l1.5 1.5a1.4 1.4 0 0 1 0 2L9 18.5z"/></symbol>
   <symbol id="i-retry" viewBox="0 0 24 24"><path d="M19 12a7 7 0 1 1-2.1-5M19 4.5V8h-3.5"/></symbol>
+  <symbol id="i-sort" viewBox="0 0 24 24"><path d="M4 5h10M4 11h7M4 17h4M18 5v14m-4-4 4 4 4-4"/></symbol>
   <symbol id="i-search" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="6"/><path d="M15 15l4.5 4.5"/></symbol>
   <symbol id="i-clip" viewBox="0 0 24 24"><path d="M19 11.5l-6.8 6.8a4.2 4.2 0 0 1-6-6l7.3-7.3a2.8 2.8 0 0 1 4 4l-7.2 7.2a1.4 1.4 0 0 1-2-2l6.6-6.6"/></symbol>
 </svg>
@@ -227,8 +228,10 @@
   <div class="library-tools">
     <input id="library-search" type="search" placeholder="Поиск по имени" aria-label="Поиск по имени">
     <span id="library-total" class="muted"></span>
-  </div>
-  <div class="library-filters">
+    <label class="file-sort">
+      <svg width="20" height="20" aria-hidden="true"><use href="#i-sort"/></svg>
+      <select id="library-sort" aria-label="Сортировка файлов"></select>
+    </label>
     <select id="library-kind" aria-label="Тип файла"></select>
     <button id="library-select" type="button">Выбрать</button>
   </div>
@@ -287,8 +290,10 @@
   <div class="library-tools">
     <input id="files-search" type="search" placeholder="Поиск по имени" aria-label="Поиск по имени">
     <span id="files-total" class="muted"></span>
-  </div>
-  <div class="library-filters">
+    <label class="file-sort">
+      <svg width="20" height="20" aria-hidden="true"><use href="#i-sort"/></svg>
+      <select id="files-sort" aria-label="Сортировка файлов"></select>
+    </label>
     <select id="files-kind" aria-label="Тип файла"></select>
     <button id="files-select" type="button">Выбрать</button>
   </div>
