@@ -2758,7 +2758,8 @@ async function loadUsers(select, live = () => true) {
   if (!live()) return;
   $("#users-list").replaceChildren(...list.map((u) => {
     const li = el("li");
-    const b = el("button", card?.user.id === u.id ? "active" : "", u.name + (u.is_admin ? " ★" : ""));
+    const b = el("button", card?.user.id === u.id ? "active" : "",
+      u.name + (u.is_creator ? " · Создатель" : u.is_admin ? " ★" : ""));
     b.dataset.id = u.id;
     b.onclick = () => openCard(u.id);
     li.append(b);
@@ -2847,8 +2848,11 @@ const TABS = { info: "Информация", memory: "Память", access: "Д
 function showCard() {
   const { user, settings, stats } = card;
   const quota = settings.quota_mb * 2 ** 20;
+  const protectedAccount = user.is_creator && user.id !== me.id;
+  if (protectedAccount) cardTab = "info";
   const tabs = el("nav", "tabs");
   for (const [id, name] of Object.entries(TABS)) {
+    if (protectedAccount && id !== "info") continue;
     const b = el("button", id === cardTab ? "active" : "", name);
     b.onclick = () => { cardTab = id; showCard(); setLevel("section"); };
     tabs.append(b);
@@ -2858,7 +2862,7 @@ function showCard() {
   panel.dataset.key = `${user.id}:${cardTab}`;
   const old = $("#card .panel");
   const top = old?.dataset.key === panel.dataset.key ? old.scrollTop : 0;
-  panel.append(el("h3", "", user.name + (user.is_admin ? " (админ)" : "")));
+  panel.append(el("h3", "", user.name + (user.is_creator ? " (создатель)" : user.is_admin ? " (админ)" : "")));
 
   if (cardTab === "info") {
     const t = el("table", "info");
@@ -2880,13 +2884,16 @@ function showCard() {
     }
     panel.append(t, el("p", "muted", "Остаток личной квоты ограничен остатком общей подписки. На общую подписку влияют запросы других профилей, бота и CLI. Точность оценки около 1%."));
     const actions = el("div", "actions");
-    const pw = el("button", "", "Сменить пароль");
-    pw.onclick = async () => {
-      const password = prompt(`Новый пароль для ${user.name}`);
-      if (password) await api(`/api/users/${user.id}/password`, { method: "POST", json: { password } }).then(() => alert("Пароль изменён")).catch((e) => alert(e.message));
-    };
-    actions.append(pw);
-    if (user.id !== me.id) {
+    const hasHostAccess = Object.values(settings.access).some((access) => access.full_access || access.unsandboxed);
+    if (!protectedAccount && (user.id === me.id || me.is_creator || !hasHostAccess)) {
+      const pw = el("button", "", "Сменить пароль");
+      pw.onclick = async () => {
+        const password = prompt(`Новый пароль для ${user.name}`);
+        if (password) await api(`/api/users/${user.id}/password`, { method: "POST", json: { password } }).then(() => alert("Пароль изменён")).catch((e) => alert(e.message));
+      };
+      actions.append(pw);
+    }
+    if (!protectedAccount && user.id !== me.id) {
       const del = el("button", "danger", "Удалить участника");
       del.onclick = async () => {
         if (!confirm(`Удалить ${user.name} со всеми беседами и файлами?`)) return;
@@ -2900,7 +2907,8 @@ function showCard() {
       };
       actions.append(del);
     }
-    panel.append(actions);
+    if (actions.childElementCount) panel.append(actions);
+    if (protectedAccount) panel.append(el("p", "muted", "Аккаунтом управляет создатель."));
   }
 
   if (cardTab === "memory") {
@@ -2950,9 +2958,10 @@ function showCard() {
       if (ACCESS_DANGER[engine]) {
         const danger = el("div", "danger-zone");
         danger.append(el("h4", "", "Опасная зона"), el("p", "", DANGER_NOTE));
+        if (!me.is_creator) danger.append(el("p", "muted", "Доступом вне песочницы управляет создатель."));
         for (const [key, name, about, lists] of ACCESS_DANGER[engine]) {
           danger.append(subOption(access, key, name, about, lists,
-            key !== "full_access" && (!access.bash || access.full_access)));
+            !me.is_creator || (key !== "full_access" && (!access.bash || access.full_access))));
         }
         if (!access.bash && !access.full_access) danger.append(el("p", "muted", "Для списка команд вне песочницы нужен «Запуск команд»."));
         box.append(danger);
@@ -3659,10 +3668,12 @@ $("#stats-open").onclick = async () => {
   loadStats(tabs, "/api/stats/limits", limitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");
   try {
     const users = await api("/api/users");
-    const admins = users.filter((u) => u.is_admin).length;
+    const creators = users.filter((u) => u.is_creator).length;
+    const admins = users.filter((u) => u.is_admin && !u.is_creator).length;
     const table = el("table", "info");
     table.append(row("Всего аккаунтов", String(users.length)),
-      row("Администраторы", String(admins)), row("Участники", String(users.length - admins)));
+      row("Создатели", String(creators)), row("Администраторы", String(admins)),
+      row("Участники", String(users.length - creators - admins)));
     status.replaceWith(table);
   } catch (err) {
     status.className = "error";
@@ -3676,7 +3687,7 @@ $("#settings-open").onclick = async () => {
   pauseVoice();
   side(false);
   $("#account-name").textContent = me.name;
-  $("#account-role").textContent = me.is_admin ? "Администратор" : "Участник";
+  $("#account-role").textContent = me.is_creator ? "Создатель" : me.is_admin ? "Администратор" : "Участник";
   setLevel("list");
   const dialog = $("#settings");
   if (!dialog.open) dialog.showModal();

@@ -226,7 +226,7 @@ function browser() {
     me:{id:1, disk:{used:2**20, quota:4*2**20}, limits:{codex:windows}},
     engineLabel:(_,name)=>name,
     cardTab:'info', card:{
-      user:{id:1,name:'Владелец'}, settings:{quota_mb:4},
+      user:{id:1,name:'Владелец'}, settings:{quota_mb:4,access:{}},
       stats:{limits:{codex:windows},disk:{total:2**20,sessions:2**20,files:0}},
       catalog:{codex:[]}, subscription:{codex:{five_hour:{percent:60},seven_day:{percent:100}}},
     },
@@ -255,6 +255,12 @@ function browser() {
   limits.c.numberField = label => new Node('label','',label);
   limits.c.showCard();
   assert.equal(limits.c.$('#card').children[1].children[2].value,3*2**20);
+  limits.c.card.user = {id:2,name:'Владелец',is_creator:true,is_admin:true};
+  limits.c.showCard();
+  const [creatorTabs, creatorPanel] = limits.c.$('#card').children;
+  assert.deepEqual(creatorTabs.children.map(tab=>tab.textContent),['Информация']);
+  assert.equal(creatorPanel.children[0].textContent,'Владелец (создатель)');
+  assert.ok(!creatorPanel.children.some(node=>node.className === 'actions'));
   const styles = browser();
   const created = [];
   const sections = ['trending', 'templates', 'styles'];

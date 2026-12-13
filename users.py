@@ -75,6 +75,16 @@ def db():
         if name not in columns:
             conn.execute(f"ALTER TABLE users ADD COLUMN {name} {kind}")
     conn.execute("CREATE UNIQUE INDEX IF NOT EXISTS users_tg ON users(tg_id)")
+    if "is_creator" not in columns:
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            if not any(r["name"] == "is_creator" for r in conn.execute("PRAGMA table_info(users)")):
+                conn.execute("ALTER TABLE users ADD COLUMN is_creator INTEGER NOT NULL DEFAULT 0")
+                conn.execute("CREATE UNIQUE INDEX users_creator ON users(is_creator) WHERE is_creator = 1")
+                conn.execute("""
+                    UPDATE users SET is_creator = 1
+                    WHERE id = (SELECT MIN(id) FROM users WHERE is_admin = 1)
+                """)
     return conn
 
 
@@ -92,6 +102,7 @@ def verify_password(password, stored):
 
 def public(row):
     return {"id": row["id"], "name": row["name"], "is_admin": bool(row["is_admin"]),
+            "is_creator": bool(row["is_creator"]),
             "tg": row["tg_id"] and {"id": row["tg_id"], "name": row["tg_name"],
                                     "show": bool(row["tg_show"]), "notify": bool(row["tg_notify"])}}
 
@@ -102,18 +113,25 @@ def add(name, password, admin=False):
         raise ValueError("Нужны имя и пароль")
     with db() as conn:
         try:
-            cur = conn.execute("INSERT INTO users (name, pw, is_admin) VALUES (?, ?, ?)",
-                               (name, hash_password(password), int(admin)))
+            cur = conn.execute("""
+                INSERT INTO users (name, pw, is_admin, is_creator)
+                VALUES (?, ?, ?, ? AND NOT EXISTS (SELECT 1 FROM users WHERE is_creator = 1))
+            """, (name, hash_password(password), int(admin), int(admin)))
         except sqlite3.IntegrityError:
             raise ValueError(f"Пользователь {name} уже есть") from None
         return cur.lastrowid
 
 
-def set_password(user_id, password):
+def set_password(user_id, password, *, allow_host_access=True):
     if not password:
         raise ValueError("Пустой пароль")
+    hashed = hash_password(password)
     with db() as conn:
-        conn.execute("UPDATE users SET pw = ? WHERE id = ?", (hash_password(password), user_id))
+        if not allow_host_access:
+            conn.execute("BEGIN IMMEDIATE")
+            if any(full or outside for full, outside, _ in host_access(read_settings(conn, user_id)).values()):
+                raise PermissionError("Только создатель может сбросить пароль профиля с доступом вне песочницы")
+        conn.execute("UPDATE users SET pw = ? WHERE id = ?", (hashed, user_id))
         # Смена пароля выкидывает все открытые входы.
         conn.execute("DELETE FROM logins WHERE user_id = ?", (user_id,))
 
@@ -256,15 +274,28 @@ def set_group_owner(chat_id, user_id):
 # Отсутствующий ключ значит «разрешено» или «без лимита»: так новые модели
 # из каталога codex доступны сразу, а старые пользователи ничего не теряют.
 
-def settings(user_id):
-    with db() as conn:
-        row = conn.execute("SELECT settings FROM users WHERE id = ?", (user_id,)).fetchone()
+def read_settings(conn, user_id):
+    row = conn.execute("SELECT settings FROM users WHERE id = ?", (user_id,)).fetchone()
     return clean(json.loads(row["settings"]) if row else {})
 
 
-def save_settings(user_id, raw):
+def settings(user_id):
+    with db() as conn:
+        return read_settings(conn, user_id)
+
+
+def host_access(data):
+    return {engine: (access["full_access"], access["unsandboxed"], access["unsandboxed_commands"])
+            for engine, access in data["access"].items()}
+
+
+def save_settings(user_id, raw, *, allow_host_access=True):
     data = clean(raw)
     with db() as conn:
+        if not allow_host_access:
+            conn.execute("BEGIN IMMEDIATE")
+            if host_access(data) != host_access(read_settings(conn, user_id)):
+                raise PermissionError("Только создатель может менять доступ вне песочницы")
         conn.execute("UPDATE users SET settings = ? WHERE id = ?", (json.dumps(data), user_id))
     return data
 
@@ -399,7 +430,7 @@ def main():
     args = parser.parse_args()
     if args.cmd == "list":
         for u in listing():
-            print(u["id"], u["name"], "(админ)" if u["is_admin"] else "")
+            print(u["id"], u["name"], "(создатель)" if u["is_creator"] else "(админ)" if u["is_admin"] else "")
         return
     password = getpass.getpass("Пароль: ")
     if password != getpass.getpass("Ещё раз: "):

@@ -777,10 +777,19 @@ def list_users(user=Depends(admin_user)):
     return users.listing()
 
 
+def editable_account(uid, user):
+    target = users.get(uid)
+    if target is None:
+        raise HTTPException(404, "Нет такого пользователя")
+    if target["is_creator"] and uid != user["id"]:
+        raise HTTPException(403, "Только создатель может менять свой аккаунт")
+    return target
+
+
 @app.get("/api/users/{uid}")
 def user_card(uid: int, user=Depends(admin_user)):
     """Карточка для окна «Пользователи»: всё про пользователя и полный каталог сетей."""
-    found = next((u for u in users.listing() if u["id"] == uid), None)
+    found = users.get(uid)
     if not found:
         raise HTTPException(404, "Нет такого пользователя")
     data = users.settings(uid)
@@ -799,10 +808,11 @@ def user_card(uid: int, user=Depends(admin_user)):
 
 @app.put("/api/users/{uid}/settings")
 def user_settings(uid: int, body: dict, user=Depends(admin_user)):
-    if not any(u["id"] == uid for u in users.listing()):
-        raise HTTPException(404, "Нет такого пользователя")
+    editable_account(uid, user)
     try:
-        return users.save_settings(uid, body)
+        return users.save_settings(uid, body, allow_host_access=user.get("is_creator", False))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
     except (ValueError, TypeError, AttributeError) as e:
         raise HTTPException(400, f"Неверные настройки: {e}")
 
@@ -954,8 +964,11 @@ class Password(BaseModel):
 def change_password(uid: int, body: Password, user=Depends(current_user)):
     if uid != user["id"] and not user["is_admin"]:
         raise HTTPException(403, "Можно менять только свой пароль")
+    editable_account(uid, user)
     try:
-        users.set_password(uid, body.password)
+        users.set_password(uid, body.password, allow_host_access=uid == user["id"] or user.get("is_creator", False))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
     except ValueError as e:
         raise HTTPException(400, str(e))
     return {}
@@ -965,6 +978,7 @@ def change_password(uid: int, body: Password, user=Depends(current_user)):
 def delete_user(uid: int, user=Depends(admin_user)):
     if uid == user["id"]:
         raise HTTPException(400, "Себя удалить нельзя")
+    editable_account(uid, user)
     if any(owner == uid for owner, _ in jobs.jobs):
         raise HTTPException(409, "У пользователя идёт ответ")
     users.delete(uid)

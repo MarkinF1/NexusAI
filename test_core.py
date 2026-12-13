@@ -5,6 +5,7 @@ import json
 import os
 import pathlib
 import shutil
+import sqlite3
 import subprocess
 import sys
 import tempfile
@@ -65,6 +66,44 @@ class Users(unittest.TestCase):
         self.assertEqual(users.by_token(token)["name"], "work")
         users.set_password(uid, "new")
         self.assertIsNone(users.by_token(token))  # смена пароля выкидывает входы
+
+    def test_existing_database_promotes_oldest_admin(self):
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data):
+            with contextlib.closing(sqlite3.connect(os.path.join(data, "nexus.db"))) as conn, conn:
+                conn.execute("CREATE TABLE users (id INTEGER PRIMARY KEY, name TEXT UNIQUE NOT NULL, "
+                             "pw TEXT NOT NULL, is_admin INTEGER NOT NULL DEFAULT 0)")
+                conn.executemany("INSERT INTO users VALUES (?, ?, 'legacy hash', ?)",
+                                 [(1, "member", 0), (3, "old admin", 1), (5, "new admin", 1)])
+            for _ in range(2):
+                self.assertEqual([u["id"] for u in users.listing() if u["is_creator"]], [3])
+
+    def test_creator_account_is_protected_in_api(self):
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data):
+            creator = users.add("creator", "secret", admin=True)
+            admin = users.add("admin", "secret", admin=True)
+            member = users.add("member", "secret")
+            creator_session = users.login(creator)
+            client = TestClient(app.app, cookies={app.COOKIE: users.login(admin)})
+
+            listing = client.get("/api/users").json()
+            self.assertEqual([u["id"] for u in listing if u["is_creator"]], [creator])
+            self.assertEqual(client.put(f"/api/users/{creator}/settings", json={"quota_mb": 10}).status_code, 403)
+            self.assertEqual(client.post(f"/api/users/{creator}/password", json={"password": "new"}).status_code, 403)
+            self.assertEqual(client.delete(f"/api/users/{creator}").status_code, 403)
+            self.assertEqual(users.by_token(creator_session)["id"], creator)
+            self.assertIsNotNone(users.check("creator", "secret"))
+
+            privileged = {"access": {"codex": {"full_access": True}}}
+            self.assertEqual(client.put(f"/api/users/{admin}/settings", json=privileged).status_code, 403)
+            self.assertEqual(client.put(f"/api/users/{member}/settings", json={"quota_mb": 10}).status_code, 200)
+            owner_client = TestClient(app.app, cookies={app.COOKIE: creator_session})
+            self.assertEqual(owner_client.put(f"/api/users/{creator}/settings", json={"quota_mb": 10}).status_code, 200)
+            self.assertEqual(owner_client.put(f"/api/users/{member}/settings", json=privileged).status_code, 200)
+            self.assertEqual(client.post(f"/api/users/{member}/password", json={"password": "new"}).status_code, 403)
+            self.assertEqual(owner_client.post(f"/api/users/{creator}/password", json={"password": "new"}).status_code, 200)
+            self.assertIsNotNone(users.check("creator", "new"))
 
 
 class Lockout(unittest.TestCase):
