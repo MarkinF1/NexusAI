@@ -761,6 +761,17 @@ def delete_library_file(path: str, user=Depends(current_user)):
 
 # --- Пользователи ---
 
+@app.get("/api/stats/limits")
+def server_limits(user=Depends(admin_user)):
+    return usage.server_limits()
+
+
+@app.get("/api/stats/disk")
+def server_disk(user=Depends(admin_user)):
+    # FastAPI выполняет синхронный обход в пуле потоков.
+    return usage.server_disk()
+
+
 @app.get("/api/users")
 def list_users(user=Depends(admin_user)):
     return users.listing()

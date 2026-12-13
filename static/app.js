@@ -52,7 +52,8 @@ async function api(path, opts = {}) {
     delete opts.json;
   }
   const read = (opts.method || "GET").toUpperCase() === "GET";
-  const timeout = path === "/api/me/disk" ? 120000 : read ? 12000 : 120000;
+  const diskScan = path === "/api/me/disk" || path === "/api/stats/disk";
+  const timeout = read && !diskScan ? 12000 : 120000;
   for (let attempt = 0; ; attempt++) {
     let result;
     try {
@@ -3481,6 +3482,164 @@ async function openSiteSkills() {
   }
 }
 $("#skills-open").onclick = openSiteSkills;
+
+function userColor(id) {
+  return `hsl(${(244 + (id - 1) * 137.508) % 360} 65% 58%)`;
+}
+
+function statsChart(parts, total, free, format, limits = false) {
+  const chart = el("div", "disk-chart");
+  const ring = el("div", "disk-ring");
+  const center = el("div", "disk-center");
+  center.append(el("strong", "", format(free)), el("span", "", limits ? "осталось" : "свободно"));
+  ring.append(center);
+  const legend = el("ul", "disk-legend");
+  if (limits) {
+    legend.classList.add("limit-legend");
+    const header = el("li", "muted");
+    header.append(el("span"), el("span", "", "Участник"), el("span", "", "Расход"), el("span", "", "Доступно"));
+    legend.append(header);
+  }
+  const stops = [];
+  let start = 0;
+  for (const part of parts) {
+    const end = start + 100 * (part.sector ?? part.value) / total;
+    if (end > start) stops.push(`${part.color} ${start}% ${end}%`);
+    start = end;
+    const item = el("li");
+    const dot = el("span", "disk-dot");
+    dot.style.backgroundColor = part.color;
+    item.append(dot, el("span", "", part.name), el("strong", "", part.value == null ? "—" : format(part.value)));
+    if (limits) item.append(el("strong", "", part.left == null ? "—" : format(part.left)));
+    legend.append(item);
+  }
+  ring.style.background = `conic-gradient(${stops.join(", ")})`;
+  chart.append(ring, legend);
+  return chart;
+}
+
+function diskChart(data) {
+  const parts = data.users.map((u) => ({ name: u.name, value: u.used, color: userColor(u.id) }));
+  parts.push({ name: "Система и прочее", value: data.other, color: "var(--disk-other)" },
+    { name: "Свободно", value: data.free, color: "var(--disk-free)" });
+  return statsChart(parts, data.total, data.free, size);
+}
+
+function limitChart(title, period) {
+  const section = el("section", "limit-window");
+  section.append(el("h5", "", title));
+  if (!period || period.resets_at * 1000 <= Date.now()) {
+    section.append(el("p", "muted", "Нет данных за текущий период."));
+    return section;
+  }
+  const used = Math.round((100 - period.free) * 100) / 100;
+  const sum = Math.round(period.users.reduce((n, u) => n + u.used, 0) * 100) / 100;
+  // Параллельные запросы могут учитывать один и тот же расход несколько раз.
+  const scale = sum > used ? used / sum : 1;
+  const parts = period.users.map((u) => ({
+    name: u.name, value: u.used, sector: u.used * scale, left: u.left, color: userColor(u.id),
+  }));
+  if (sum < used) parts.push({ name: "Без привязки", value: used - sum, color: "var(--disk-other)" });
+  parts.push({ name: "Остаток сети", sector: period.free, left: period.free, color: "var(--disk-free)" });
+  section.append(statsChart(parts, 100, period.free, percent, true));
+  if (sum > used) section.append(el("p", "muted",
+    `Сеть учла ${percent(used)}, по пользователям получилось ${percent(sum)}. Расход запросов мог пересечься. Секторы уменьшены пропорционально.`));
+  section.append(el("p", "muted", `Сброс ${when(period.resets_at)} · Данные на ${when(period.seen)}`));
+  return section;
+}
+
+function limitTabs(data) {
+  const engines = Object.keys(data);
+  if (!engines.length) return el("p", "muted", "Нет доступных сетей.");
+  const tabs = el("div", "limit-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Лимиты сетей");
+  const panel = el("div");
+  panel.id = "limit-panel";
+  panel.setAttribute("role", "tabpanel");
+  panel.tabIndex = 0;
+  function select(engine) {
+    for (const tab of tabs.children) {
+      const active = tab.dataset.engine === engine;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    panel.setAttribute("aria-labelledby", "limit-tab-" + engine);
+    panel.replaceChildren(limitChart("Лимит на 5 часов", data[engine].five_hour),
+      limitChart("Недельный лимит", data[engine].seven_day));
+  }
+  engines.forEach((engine, i) => {
+    const button = el("button");
+    button.type = "button";
+    button.id = "limit-tab-" + engine;
+    button.dataset.engine = engine;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", panel.id);
+    button.append(engineLabel(engine));
+    button.onclick = () => select(engine);
+    button.onkeydown = (event) => {
+      const n = engines.length;
+      const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(engines[next]);
+      tabs.children[next].focus();
+    };
+    tabs.append(button);
+  });
+  select(engines[0]);
+  const group = el("div");
+  group.append(tabs, panel, el("p", "muted", "Проценты от общего лимита сети. Доступный объём учитывает личный лимит и общий остаток. Остатки участников не складываются."));
+  return group;
+}
+
+async function loadStats(box, path, render, message, error) {
+  const loading = el("div", "disk-loading", message);
+  loading.setAttribute("role", "status");
+  box.replaceChildren(loading);
+  try {
+    box.replaceChildren(render(await api(path)));
+  } catch {
+    const retry = el("button", "", "Повторить");
+    retry.onclick = () => loadStats(box, path, render, message, error);
+    box.replaceChildren(el("p", "error", error), retry);
+  }
+}
+
+$("#stats-open").onclick = async () => {
+  if (!me.is_admin) return;
+  card = null;
+  document.querySelectorAll("#users-list button").forEach((b) => b.classList.remove("active"));
+  const panel = el("section", "panel");
+  const status = el("p", "muted", "Загрузка…");
+  const storage = el("section", "disk-stats");
+  const content = el("div");
+  storage.append(el("h4", "", "Память сервера"), content);
+  const limits = el("section", "disk-stats");
+  const tabs = el("div");
+  limits.append(el("h4", "", "Лимиты подписок"), tabs);
+  panel.append(el("h3", "", "Статистика"), storage, limits, status);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  loadStats(content, "/api/stats/disk", (data) => {
+    const group = el("div");
+    group.append(diskChart(data),
+      el("p", "muted", "Объём диска — " + size(data.total) + ". Резерв диска учтён в разделе «Система и прочее»."));
+    return group;
+  }, "Считаем занятое место…", "Не удалось получить данные о диске.");
+  loadStats(tabs, "/api/stats/limits", limitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");
+  try {
+    const users = await api("/api/users");
+    const admins = users.filter((u) => u.is_admin).length;
+    const table = el("table", "info");
+    table.append(row("Всего аккаунтов", String(users.length)),
+      row("Администраторы", String(admins)), row("Участники", String(users.length - admins)));
+    status.replaceWith(table);
+  } catch (err) {
+    status.className = "error";
+    status.textContent = err.message;
+  }
+};
 
 let settingsOpenGen = 0;
 $("#settings-open").onclick = async () => {

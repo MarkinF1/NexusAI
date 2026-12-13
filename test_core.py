@@ -1815,6 +1815,48 @@ time.sleep(60)
         usage.charge(28, "claude", [self.point(20)], started, base=base)
         self.assertEqual(usage._load(usage.user_path(28))["claude"]["five_hour"]["used"], 10)
 
+    def test_server_limits(self):
+        route = next(r for r in app.app.routes if r.path == "/api/stats/limits")
+        self.assertIn(app.admin_user, [d.call for d in route.dependant.dependencies])
+        accounts = [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(core, "DATA", root), \
+                unittest.mock.patch.object(core, "engines", return_value=["codex", "agy"]), \
+                unittest.mock.patch.object(users, "listing", return_value=accounts), \
+                unittest.mock.patch.object(users, "available", return_value={"codex": []}), \
+                unittest.mock.patch.object(users, "settings", return_value=users.clean({
+                    "engines": {"codex": {"limit_5h": 60}}})):
+            usage.store("codex", {"five_hour": (70, self.R5), "seven_day": (15, self.RW)})
+            usage.store("agy", {"five_hour": (90, 1)})
+            usage._save(usage.user_path(1), {"codex": {
+                "five_hour": {"used": 50, "resets_at": self.R5},
+                "seven_day": {"used": 20, "resets_at": self.RW}}})
+            usage._save(usage.user_path(2), {"codex": {
+                "five_hour": {"used": 42, "resets_at": self.R5 + 3600}}})
+            data = usage.server_limits()
+            self.assertEqual(set(data), {"codex", "agy"})
+            self.assertEqual(data["agy"], {})
+            hours = data["codex"]["five_hour"]
+            self.assertEqual(hours["free"], 30)
+            self.assertEqual([(u["used"], u["left"]) for u in hours["users"]], [(50, 10), (0, 30)])
+            week = data["codex"]["seven_day"]
+            self.assertEqual((week["free"], week["users"][0]["used"]), (85, 20))
+
+    def test_server_disk(self):
+        route = next(r for r in app.app.routes if r.path == "/api/stats/disk")
+        self.assertIn(app.admin_user, [d.call for d in route.dependant.dependencies])
+        accounts = [{"id": 1, "name": "A"}, {"id": 2, "name": "B"}]
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(core, "DATA", root), \
+                unittest.mock.patch.object(users, "listing", return_value=accounts):
+            folder = pathlib.Path(core.user_dir(1))
+            folder.mkdir(parents=True)
+            data = folder / "file"
+            data.write_bytes(b"x" * 8192)
+            os.link(data, folder / "copy")
+            expected = (folder.stat().st_blocks + data.stat().st_blocks) * 512
+            result = usage.server_disk()
+            self.assertEqual([u["used"] for u in result["users"]], [expected, 0])
+            self.assertEqual(result["free"] + result["other"] + expected, result["total"])
+
     def test_disk(self):
         cwd = core.workspace(23, core.create_chat(23, "claude", "sonnet")["id"])
         with open(os.path.join(cwd, "files", "general", "big"), "wb") as f:

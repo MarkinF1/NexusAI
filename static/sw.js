@@ -8,8 +8,8 @@ self.addEventListener("push", (e) => {
   const url = data.url || "/";
   e.waitUntil(self.registration.showNotification(data.title || "NexusAI", {
     body: data.body || "",
-    icon: "/icons/app-192.png",
-    badge: "/icons/app-192.png",
+    icon: "/icons/app-192.png?v=20261213-gemini",
+    badge: "/icons/app-192.png?v=20261213-gemini",
     tag: url,  // повторное уведомление по той же беседе заменяет прежнее
     data: { url },
   }));

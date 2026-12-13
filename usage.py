@@ -11,6 +11,7 @@ import asyncio
 import json
 import logging
 import os
+import shutil
 import threading
 import time
 
@@ -374,6 +375,77 @@ def disk(uid):
     files = sizes.pop("data")
     sessions = sum(sizes.values())
     return {"sessions": sessions, "files": files, "total": sessions + files}
+
+
+def server_limits():
+    """Доли общей подписки в текущих окнах всех подключённых сетей."""
+    engines = core.engines()
+    accounts = users.listing()
+    with _write_lock:
+        snapshot = global_snapshot()
+        records = {u["id"]: _load(user_path(u["id"])) for u in accounts}
+    result = {engine: {} for engine in engines}
+    now = time.time()
+    for engine in engines:
+        for window in core.WINDOWS:
+            point = snapshot.get(engine, {}).get(window)
+            if not point or point["resets_at"] <= now:
+                continue  # без актуального снимка остаток неизвестен
+            result[engine][window] = {
+                "free": round(max(0, min(100, 100 - point["percent"])), 2),
+                "resets_at": point["resets_at"], "seen": point["seen"], "users": [],
+            }
+    for account in accounts:
+        uid = account["id"]
+        data = users.settings(uid)
+        available = users.available(data)
+        for engine, periods in result.items():
+            conf = users.engine_conf(data, engine)
+            own = spent(records[uid], engine)
+            for window, period in periods.items():
+                entry = own[window]
+                used = entry["used"] if same_window(entry["resets_at"], period["resets_at"]) else 0
+                limit = conf[LIMIT_KEYS[window]] if engine in available else 0
+                left = max(0, min(limit - used, period["free"]))
+                period["users"].append({"id": uid, "name": account["name"], "used": used,
+                                        "left": round(left, 2)})
+    return result
+
+
+def server_disk():
+    """Физическое место на разделе NexusAI. Один inode учитывается только один раз."""
+    device = os.stat(core.DATA).st_dev
+    seen = set()
+    accounts = []
+    for user in users.listing():
+        used = 0
+        try:
+            for _, dirs, names, fd in os.fwalk(core.user_dir(user["id"])):
+                folder = os.fstat(fd)
+                if folder.st_dev != device:
+                    dirs.clear()
+                    continue
+                used += folder.st_blocks * 512
+                for name in names:
+                    try:
+                        info = os.stat(name, dir_fd=fd, follow_symlinks=False)
+                    except FileNotFoundError:
+                        continue  # временный файл уже удалён
+                    if info.st_dev != device:
+                        continue
+                    if info.st_nlink > 1:
+                        key = (info.st_dev, info.st_ino)
+                        if key in seen:
+                            continue
+                        seen.add(key)
+                    used += info.st_blocks * 512
+        except FileNotFoundError:
+            pass  # у нового участника может ещё не быть папки
+        accounts.append({"id": user["id"], "name": user["name"], "used": used})
+    disk_usage = shutil.disk_usage(core.DATA)
+    # free — доступное сервису место без резерва файловой системы.
+    other = disk_usage.total - disk_usage.free - sum(a["used"] for a in accounts)
+    return {"total": disk_usage.total, "free": disk_usage.free, "other": max(0, other), "users": accounts}
 
 
 def global_snapshot():

@@ -5,9 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>NexusAI</title>
 <!-- «На экран Домой»: открывается без панелей Safari, как приложение -->
-<link rel="manifest" href="manifest.webmanifest?v=20261213-chat-theme">
-<link rel="icon" href="icons/app-192.png">
-<link rel="apple-touch-icon" href="icons/apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest?v=20261213-gemini">
+<link rel="icon" href="icons/app-192.png?v=20261213-gemini">
+<link rel="apple-touch-icon" href="icons/apple-touch-icon.png?v=20261213-gemini">
 <meta name="apple-mobile-web-app-capable" content="yes">
 <meta name="mobile-web-app-capable" content="yes">
 <meta name="apple-mobile-web-app-title" content="NexusAI">
@@ -16,10 +16,10 @@
 <meta name="theme-color" content="#222225" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
 <link rel="preload" href="vendor/fonts/golos-text-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="style.css?v=20261213-file-buttons">
+<link rel="stylesheet" href="style.css?v=20261213-limit-tabs">
 <script src="vendor/marked.min.js"></script>
 <script src="vendor/purify.min.js"></script>
-<script src="app.js?v=20261213-refresh-chat-limits" defer></script>
+<script src="app.js?v=20261213-limit-tabs" defer></script>
 <script src="image-styles.js?v=20261212-image-descriptions" defer></script>
 </head>
 <body>
@@ -148,6 +148,7 @@
         <div id="account-name"></div>
         <div id="account-role" class="muted"></div>
         <div id="push-account"></div>
+        <button type="button" id="stats-open">Статистика</button>
         <button id="general-open">Общие настройки</button>
         <button id="skills-open">Скиллы сайта</button>
         <div id="tg-account" hidden></div>
