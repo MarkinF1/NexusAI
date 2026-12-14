@@ -3577,7 +3577,6 @@ function limitChart(title, period) {
   const parts = period.users.map((u) => ({
     name: u.name, value: u.used, sector: u.used * scale, left: u.left, color: userColor(u.id),
   }));
-  if (sum < used) parts.push({ name: "Без привязки", value: used - sum, color: "var(--disk-other)" });
   parts.push({ name: "Остаток сети", sector: period.free, left: period.free, color: "var(--disk-free)" });
   section.append(statsChart(parts, 100, period.free, percent, true));
   if (sum > used) section.append(el("p", "muted",

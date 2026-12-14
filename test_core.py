@@ -1773,6 +1773,65 @@ class Accounting(unittest.TestCase):
         usage.charge(22, "claude", [self.point(70), self.point(71)], time.time())
         self.assertEqual(usage._load(usage.user_path(22))["claude"]["five_hour"]["used"], 1)
 
+    def test_creator_limits(self):
+        catalog = {e: [{"slug": "test", "efforts": []}] for e in core.ENGINES}
+        with tempfile.TemporaryDirectory() as root, unittest.mock.patch.object(core, "DATA", root), \
+                unittest.mock.patch.object(core, "engines", return_value=list(catalog)), \
+                unittest.mock.patch.object(core, "models", return_value=catalog):
+            member = users.add("member", "pw")
+            creator = users.add("creator", "pw", admin=True)
+            admin = users.add("admin", "pw", admin=True)
+            data = users.save_settings(creator, {"engines": {"codex": {"limit_5h": 40}}})
+            users.save_settings(member, {"engines": {"codex": {"on": False}}})
+            usage.store("codex", {"five_hour": (70, self.R5), "seven_day": (51, self.RW)})
+            usage.store("agy", {"five_hour": (7.12, self.R5), "seven_day": (1.52, self.RW)})
+            usage._save(usage.user_path(creator), {"codex": {
+                "five_hour": {"used": 95, "resets_at": self.R5}, "tokens": {"in": 14, "out": 3}}})
+            usage._save(usage.user_path(member), {"codex": {
+                "five_hour": {"used": 25, "resets_at": self.R5},
+                "seven_day": {"used": 17, "resets_at": self.RW + 3600}}})
+            usage._save(usage.user_path(admin), {
+                "codex": {"five_hour": {"used": 15, "resets_at": self.R5 + 2},
+                          "seven_day": {"used": 11, "resets_at": self.RW}},
+                "agy": {"five_hour": {"used": 0.1, "resets_at": self.R5},
+                        "seven_day": {"used": 2.01, "resets_at": self.RW}}})
+
+            owner = users.get(creator)
+            personal = app.me(owner)["limits"]
+            self.assertEqual(personal, app.user_card(creator, owner)["stats"]["limits"])
+            hours = personal["codex"]["five_hour"]
+            self.assertEqual((hours["used"], hours["left"], hours["share"]), (30, 10, 75))
+            self.assertEqual(personal["codex"]["seven_day"]["used"], 40)
+            self.assertEqual(personal["agy"]["five_hour"]["used"], 7.02)
+            self.assertEqual(personal["agy"]["seven_day"]["used"], 0)
+            stats = app.server_limits(owner)
+            for engine in ("codex", "agy"):
+                for window in core.WINDOWS:
+                    row = next(u for u in stats[engine][window]["users"] if u["id"] == creator)
+                    for key in ("used", "left"):
+                        self.assertEqual(row[key], personal[engine][window][key])
+            self.assertEqual([(u["used"], u["left"]) for u in stats["codex"]["five_hour"]["users"]],
+                             [(25, 0), (30, 10), (15, 30)])
+
+            self.assertIsNone(usage.check(creator, "codex", data))
+            self.assertIn("исчерпан", usage.check(creator, "codex", data, [self.point(80)], time.time()))
+            self.assertIsNone(usage.check(creator, "codex", data))  # предварительный расчёт без записи
+            usage.charge(creator, "codex", [self.point(75)], time.time(), (2, 1))
+            saved = usage._load(usage.user_path(creator))["codex"]
+            self.assertEqual(saved["five_hour"]["used"], 35)
+            self.assertEqual(saved["tokens"], {"in": 16, "out": 4})
+            usage.store("codex", {"five_hour": (80, self.R5)})
+            self.assertIn("исчерпан", usage.check(creator, "codex", data))
+            usage.store("codex", {"five_hour": (3, self.R5 + 18000)})
+            fresh = usage.summary(creator, data)["codex"]
+            self.assertEqual((fresh["five_hour"]["used"], fresh["seven_day"]["used"]), (3, 40))
+            self.assertIsNone(usage.check(creator, "codex", data))
+            usage.charge(admin, "codex", [self.point(13, resets=self.R5 + 18000)], time.time())
+            self.assertEqual(usage.summary(admin, users.settings(admin))["codex"]["five_hour"]["used"], 10)
+            self.assertEqual(usage.summary(creator, data)["codex"]["five_hour"]["used"], 3)
+            usage.store("codex", {"five_hour": (13, time.time() - 1)})
+            self.assertEqual(usage.summary(creator, data)["codex"]["five_hour"]["used"], 0)
+
     def test_refresh(self):
         """Опрос через CLI: оба окна, без чтения credentials; ошибки сохраняют снимок."""
         self.keep_snapshot()

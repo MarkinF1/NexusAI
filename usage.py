@@ -1,11 +1,10 @@
 """Учёт подписки и диска: сколько процентов окон и места занял пользователь.
 
 Подписка одна на всех, и сколько потратил конкретный запрос, она не сообщает —
-видны только общие проценты 5-часового и недельного окна. Поэтому пользователю
-списывается сдвиг общего процента за время его запуска.
-ponytail: использование подписки мимо сайта (TG-бот, свой CLI) в момент запуска
-спишется на пользователя сайта, а одновременные запуски получат общий сдвиг оба —
-лимиты срабатывают с запасом. Точность ~1%: окна отдаются целыми процентами.
+видны только общие проценты 5-часового и недельного окна. Для участников берём
+сдвиг общего процента за время запуска. На создателя приходится весь расход сети
+за вычетом остальных профилей в том же окне. При одновременных запросах оценки
+участников могут пересекаться.
 """
 import asyncio
 import json
@@ -244,21 +243,17 @@ def same_window(a, b):
     return abs((a or 0) - (b or 0)) < 600
 
 
-def tally(uid, engine, points, started, base=None):
-    """(новый расход пользователя, новый общий снимок) после запуска; ничего не пишет.
-
-    points — события limits запуска в порядке поступления; base — общий снимок на момент
-    старта (опрос посреди запуска уже включает часть его расхода и базой быть не может).
-    """
-    snapshot, mine = _load(global_path()), _load(user_path(uid))
-    shared, own = snapshot.setdefault(engine, {}), mine.setdefault(engine, {})
-    before = shared if base is None else (base.get(engine) or {})
+def _apply_points(shared, own, points, started, before):
+    """База — снимок на старте, поскольку опрос посреди запуска уже включает часть расхода."""
     for window in core.WINDOWS:
         seen = [p for p in points if p["window"] == window]
         if not seen:
             continue
         last = seen[-1]
         prev = before.get(window)
+        shared[window] = {"percent": last["percent"], "resets_at": last["resets_at"], "seen": time.time()}
+        if own is None:
+            continue  # у создателя расход зависит от всей подписки
         if prev and same_window(prev["resets_at"], last["resets_at"]) and started - prev["seen"] < FRESH:
             base = prev["percent"]
         elif same_window(seen[0]["resets_at"], last["resets_at"]):
@@ -270,14 +265,58 @@ def tally(uid, engine, points, started, base=None):
             record = {"resets_at": last["resets_at"], "used": 0}
         record["used"] = round(record["used"] + max(0, last["percent"] - base), 2)
         own[window] = record
-        shared[window] = {"percent": last["percent"], "resets_at": last["resets_at"], "seen": time.time()}
+
+
+def _current(data, engine, window, now, resets=0):
+    """Запись активного окна, при известном сбросе подписки сверяем и его."""
+    record = (data.get(engine) or {}).get(window)
+    if not record or record["resets_at"] <= now:
+        return {}
+    if resets and not same_window(record["resets_at"], resets):
+        return {}
+    return record
+
+
+def subscription(snapshot, engine, window, now=None):
+    """(сколько процентов окна подписки занято, сброс); окно уже сбросилось — (0, 0)."""
+    record = _current(snapshot, engine, window, time.time() if now is None else now)
+    return record.get("percent", 0), record.get("resets_at", 0)
+
+
+def _assign_creator(records, creator, snapshot, now):
+    """Пересчитываем и при чтении: опрос CLI может изменить расход без запроса на сайте."""
+    for engine in core.ENGINES:
+        own = records[creator].setdefault(engine, {})
+        for window in core.WINDOWS:
+            total, resets = subscription(snapshot, engine, window, now)
+            if not resets:
+                own.pop(window, None)
+                continue
+            others = sum(_current(record, engine, window, now, resets).get("used", 0)
+                         for uid, record in records.items() if uid != creator)
+            own[window] = {"used": max(0, round(total - others, 2)), "resets_at": resets}
+
+
+def tally(uid, engine=None, points=(), started=0, base=None):
+    """Расход профиля и снимок подписки с учётом событий текущего запуска, без записи."""
+    snapshot, mine = global_snapshot(), _load(user_path(uid))
+    accounts = users.listing()
+    creator = any(u["id"] == uid and u.get("is_creator") for u in accounts)
+    if points:
+        shared = snapshot.setdefault(engine, {})
+        before = shared if base is None else base.get(engine, {})
+        _apply_points(shared, None if creator else mine.setdefault(engine, {}), points, started, before)
+    if creator:
+        records = {u["id"]: _load(user_path(u["id"])) for u in accounts if u["id"] != uid}
+        records[uid] = mine
+        _assign_creator(records, uid, snapshot, time.time())
     return mine, snapshot
 
 
 def charge(uid, engine, points, started, tokens=(0, 0), base=None):
     with _write_lock:
         mine, snapshot = tally(uid, engine, points, started, base)
-        totals = mine[engine].setdefault("tokens", {"in": 0, "out": 0})
+        totals = mine.setdefault(engine, {}).setdefault("tokens", {"in": 0, "out": 0})
         totals["in"] += tokens[0]
         totals["out"] += tokens[1]
         _save(user_path(uid), mine)
@@ -285,48 +324,34 @@ def charge(uid, engine, points, started, tokens=(0, 0), base=None):
             _save(global_path(), snapshot)
 
 
-def spent(mine, engine):
-    """{окно: {used, resets_at}} с учётом сброса окна по времени."""
-    result = {}
-    for window in core.WINDOWS:
-        record = (mine.get(engine) or {}).get(window)
-        if record and record["resets_at"] > time.time():
-            result[window] = record
-        else:
-            result[window] = {"used": 0, "resets_at": 0}
-    return result
-
-
-def subscription(snapshot, engine, window):
-    """(сколько процентов окна подписки занято, сброс); окно уже сбросилось — (0, 0)."""
-    record = (snapshot.get(engine) or {}).get(window)
-    if record and record["resets_at"] > time.time():
-        return record["percent"], record["resets_at"]
-    return 0, 0
-
-
-def windows(mine, snapshot, engine, conf):
+def windows(mine, snapshot, engine, conf, now=None):
     """По окнам: свой расход (used), лимит, занятость подписки и share — сколько процентов
     своей части уже нет. Часть пропадает и от своих запросов, и от чужих: если подписки
     осталось меньше, чем пользователю по лимиту, доступен только остаток подписки.
     Двое по 60%: первый потратил 60% — у него 100%, у второго осталось 40 из 60 — 33.33%."""
+    if now is None:
+        now = time.time()
     result = {}
-    for window, own in spent(mine, engine).items():
+    for window in core.WINDOWS:
         limit = conf[LIMIT_KEYS[window]]
-        total, resets = subscription(snapshot, engine, window)
-        left = max(0.0, min(limit - own["used"], 100 - total))
+        total, resets = subscription(snapshot, engine, window, now)
+        own = _current(mine, engine, window, now, resets)
+        used = own.get("used", 0)
+        left = max(0.0, min(limit - used, 100 - total))
         share = round(100 - left / limit * 100, 2) if limit else 100
-        result[window] = {"used": own["used"], "limit": limit, "subscription": total, "share": share,
-                          "resets_at": own["resets_at"] or resets}
+        result[window] = {"used": used, "limit": limit, "subscription": total, "share": share,
+                          "resets_at": resets or own.get("resets_at", 0), "left": round(left, 2)}
     return result
 
 
 def summary(uid, data):
     """Расход и лимиты пользователя по всем сетям, токены за всё время."""
-    mine, snapshot = _load(user_path(uid)), _load(global_path())
+    with _write_lock:
+        mine, snapshot = tally(uid)
+    now = time.time()
     result = {}
     for engine in core.ENGINES:
-        result[engine] = windows(mine, snapshot, engine, users.engine_conf(data, engine))
+        result[engine] = windows(mine, snapshot, engine, users.engine_conf(data, engine), now)
         result[engine]["tokens"] = (mine.get(engine) or {}).get("tokens", {"in": 0, "out": 0})
     return result
 
@@ -344,10 +369,8 @@ def over(state):
 
 def check(uid, engine, data, points=(), started=0, base=None):
     """Превышен ли лимит; с points — с учётом ещё не списанного текущего запуска."""
-    if points:
+    with _write_lock:
         mine, snapshot = tally(uid, engine, list(points), started, base)
-    else:
-        mine, snapshot = _load(user_path(uid)), _load(global_path())
     return over(windows(mine, snapshot, engine, users.engine_conf(data, engine)))
 
 
@@ -386,10 +409,13 @@ def server_limits():
         records = {u["id"]: _load(user_path(u["id"])) for u in accounts}
     result = {engine: {} for engine in engines}
     now = time.time()
+    creator = next((u["id"] for u in accounts if u.get("is_creator")), None)
+    if creator is not None:
+        _assign_creator(records, creator, snapshot, now)
     for engine in engines:
         for window in core.WINDOWS:
-            point = snapshot.get(engine, {}).get(window)
-            if not point or point["resets_at"] <= now:
+            point = _current(snapshot, engine, window, now)
+            if not point:
                 continue  # без актуального снимка остаток неизвестен
             result[engine][window] = {
                 "free": round(max(0, min(100, 100 - point["percent"])), 2),
@@ -401,14 +427,11 @@ def server_limits():
         available = users.available(data)
         for engine, periods in result.items():
             conf = users.engine_conf(data, engine)
-            own = spent(records[uid], engine)
+            own = windows(records[uid], snapshot, engine, conf, now)
             for window, period in periods.items():
                 entry = own[window]
-                used = entry["used"] if same_window(entry["resets_at"], period["resets_at"]) else 0
-                limit = conf[LIMIT_KEYS[window]] if engine in available else 0
-                left = max(0, min(limit - used, period["free"]))
-                period["users"].append({"id": uid, "name": account["name"], "used": used,
-                                        "left": round(left, 2)})
+                period["users"].append({"id": uid, "name": account["name"], "used": entry["used"],
+                                        "left": entry["left"] if engine in available else 0})
     return result
 
 
