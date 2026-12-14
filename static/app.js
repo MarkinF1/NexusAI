@@ -133,7 +133,7 @@ function viewChatFile(path, f) {
     preview: `${base}/preview${q}${v}`, size: f?.size });
 }
 
-async function shareFile(url, name) {
+async function shareFile(url, name, { markdown = false } = {}) {
   let file;
   try {
     const r = await fetch(url);
@@ -141,6 +141,10 @@ async function shareFile(url, name) {
     if (!r.ok) throw new Error(`Не удалось получить файл: ${r.status} ${r.statusText}`);
     const blob = await r.blob();
     file = new File([blob], name, { type: blob.type || "application/octet-stream" });
+    // Некоторые мобильные системы принимают текст только с расширением .txt.
+    if (markdown && !navigator.canShare?.({ files: [file] })) {
+      file = new File([blob], name.replace(/\.md$/, ".txt"), { type: "text/plain" });
+    }
     if (!navigator.canShare?.({ files: [file] })) throw new Error("Это устройство не умеет передавать файлы из веб-приложения. Откройте сайт в Safari.");
   } catch (err) { alert(err.message); return; }
   try {
@@ -482,6 +486,7 @@ document.addEventListener("visibilitychange", () => {
 // --- Вход ---
 
 function showLogin() {
+  chatSearch.close();
   attachments.clear();
   const camera = $("#attach-camera");
   if (camera?.open) camera.close();
@@ -783,6 +788,187 @@ async function showSearch(q) {
   }));
 }
 
+// Поиск внутри открытой беседы. Смещения считаем по видимому тексту после разбора Markdown.
+const chatSearch = (() => {
+  const chat = $("#chat"), viewport = window.visualViewport;
+  const bar = $("#chat-search"), input = $("#chat-query"), feed = $("#feed");
+  const counter = $("#chat-match-count"), retry = $("#chat-search-retry");
+  const older = $("#chat-older"), newer = $("#chat-newer");
+  let generation = 0, timer = null, query = "", hits = [], index = 0;
+  let bottomGap = 0;
+  const marks = [];
+
+  function clearMarks() {
+    for (const mark of marks) {
+      const parent = mark.parentNode;
+      mark.replaceWith(mark.textContent);
+      parent?.normalize();
+    }
+    marks.length = 0;
+  }
+
+  // Прокручиваем только ленту, чтобы браузер не сдвигал страницу вместе с полем поиска.
+  function centerMatch() {
+    const mark = marks[0];
+    if (!mark) return;
+    const rect = mark.getBoundingClientRect(), area = feed.getBoundingClientRect();
+    feed.scrollTop += rect.top - area.top + (rect.height - area.height) / 2;
+    const wide = mark.closest("pre, table");
+    if (wide) {
+      const box = wide.getBoundingClientRect();
+      if (rect.left < box.left || rect.right > box.right) wide.scrollLeft += rect.left - box.left - 12;
+    }
+  }
+
+  function select(next, scroll = true) {
+    clearMarks();
+    older.disabled = newer.disabled = hits.length < 2;
+    if (!hits.length) {
+      counter.textContent = historyBefore == null ? "0 из 0" : "Поиск…";
+      return;
+    }
+    index = (next + hits.length) % hits.length;
+    counter.textContent = `${index + 1} из ${historyBefore == null ? hits.length : "…"}`;
+    const { block, offset, length } = hits[index];
+    // Одно совпадение может захватывать обычный текст, выделение и ссылку.
+    const walker = document.createTreeWalker(block, NodeFilter.SHOW_TEXT);
+    let position = 0;
+    while (position < offset + length && walker.nextNode()) {
+      const node = walker.currentNode;
+      const start = Math.max(0, offset - position);
+      const end = Math.min(node.length, offset + length - position);
+      position += node.length;
+      if (end <= start) continue;
+      const range = document.createRange();
+      range.setStart(node, start);
+      range.setEnd(node, end);
+      const mark = el("mark", "chat-match");
+      range.surroundContents(mark);
+      marks.push(mark);
+      walker.currentNode = mark.lastChild;
+    }
+    if (scroll) centerMatch();
+  }
+
+  function scan() {
+    timer = null;
+    const selected = hits[index];
+    clearMarks();
+    hits = [];
+    const literal = query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+    const pattern = new RegExp(literal, "giu");
+    const blocks = feed.querySelectorAll(
+      ":scope > .msg-user:not(.msg-voice), :scope > .msg-text, :scope > .msg-transcript > .transcript-text");
+    for (const block of blocks) {
+      // В .msg-user после текста могут идти подписи вложений.
+      const text = block.classList.contains("msg-user") ? block.firstChild?.nodeValue : block.textContent;
+      if (!text) continue;
+      for (const match of text.matchAll(pattern)) {
+        hits.push({ block, offset: match.index, length: match[0].length });
+      }
+    }
+    hits.reverse();
+    const saved = selected ? hits.findIndex(hit => hit.block === selected.block && hit.offset === selected.offset) : -1;
+    select(saved < 0 ? 0 : saved, saved < 0);
+  }
+
+  function reset() {
+    generation++;
+    clearTimeout(timer);
+    timer = null;
+    query = "";
+    hits = [];
+    clearMarks();
+    retry.hidden = true;
+    counter.textContent = "";
+    older.disabled = newer.disabled = true;
+  }
+
+  async function search() {
+    const request = generation;
+    retry.hidden = true;
+    query = input.value.trim();
+    if (!query) return;
+    // Сразу показываем последнее совпадение в открытой части, пока загружается начало.
+    scan();
+    if (historyBefore == null) return;
+    while (historyBefore != null) {
+      const loaded = await (historyLoading || loadOlderHistory(100));
+      if (request !== generation) return;
+      if (!loaded) {
+        counter.textContent = "Ошибка";
+        retry.hidden = false;
+        return;
+      }
+    }
+    scan();
+  }
+
+  function refresh() {
+    // Обновление потока сохраняет выбранную реплику и не прокручивает чат в конец.
+    if (query && historyBefore == null && timer === null) timer = setTimeout(scan, 300);
+  }
+
+  function fitKeyboard(event) {
+    // На iOS клавиатура и уменьшает видимую область, и сдвигает её вдоль страницы.
+    // Сдвиг может прийти отдельным событием уже после изменения высоты.
+    if (viewport && viewport.scale !== 1) return;
+    if (viewport) chat.style.setProperty("--search-top", viewport.pageTop + "px");
+    if (event?.type === "scroll") return;
+    const gap = event ? feed.scrollHeight - feed.clientHeight - feed.scrollTop : bottomGap;
+    if (viewport) chat.style.setProperty("--search-height", viewport.height + "px");
+    if (marks.length) centerMatch();
+    else feed.scrollTop = feed.scrollHeight - feed.clientHeight - gap;
+  }
+
+  function close() {
+    if (bar.hidden) return;
+    bar.hidden = true;
+    viewport?.removeEventListener("resize", fitKeyboard);
+    viewport?.removeEventListener("scroll", fitKeyboard);
+    window.removeEventListener("scroll", fitKeyboard);
+    chat.style.removeProperty("--search-height");
+    chat.style.removeProperty("--search-top");
+    chat.classList.remove("searching");
+    if (marks.length) centerMatch();
+    else feed.scrollTop = feed.scrollHeight - feed.clientHeight - bottomGap;
+    input.value = "";
+    reset();
+  }
+
+  $("#chat-search-open").onclick = () => {
+    if (!current) return;
+    bottomGap = feed.scrollHeight - feed.clientHeight - feed.scrollTop;
+    chat.classList.add("searching");
+    bar.hidden = false;
+    viewport?.addEventListener("resize", fitKeyboard);
+    viewport?.addEventListener("scroll", fitKeyboard);
+    window.addEventListener("scroll", fitKeyboard);
+    fitKeyboard();
+    input.focus({ preventScroll: true });
+  };
+  input.oninput = () => {
+    reset();
+    if (input.value.trim()) timer = setTimeout(search, 1000);
+  };
+  retry.onclick = search;
+  older.onclick = () => select(index + 1);
+  newer.onclick = () => select(index - 1);
+  for (const button of [older, newer]) button.onmousedown = e => e.preventDefault();
+  $("#chat-search-close").onclick = () => {
+    close();
+    $("#chat-more").focus({ preventScroll: true });
+  };
+  bar.onkeydown = (e) => {
+    if (e.isComposing) return;
+    if (e.key === "Escape") $("#chat-search-close").click();
+    if (e.target !== input || !["Enter", "ArrowUp", "ArrowDown"].includes(e.key)) return;
+    e.preventDefault();
+    if (hits.length) select(index + (e.key === "ArrowDown" || e.shiftKey ? -1 : 1));
+  };
+  return { close, refresh };
+})();
+
 // Открытая из поиска беседа: прокрутка к первому совпадению и подсветка.
 function showFound(q) {
   const needle = q.toLowerCase();
@@ -814,19 +1000,65 @@ async function loadChats() {
   return list;
 }
 
-// «+» у заголовка «Чаты»: выпадающий список доступных пользователю сетей.
-$("#add").onclick = (e) => {
-  e.stopPropagation();
-  const menu = $("#add-menu");
+// Один выбор сети для боковой панели и кнопки в открытой беседе.
+function fillEngineMenu(menu) {
   menu.replaceChildren(...(me.engines.length ? me.engines.map((engine) => {
     const b = el("button");
     b.append(engineLabel(engine));
     b.setAttribute("role", "menuitem");
-    b.onclick = () => { menu.hidden = true; newChat(engine); };
+    b.onclick = () => newChat(engine);
     return b;
   }) : [el("div", "muted", "Нет доступных сетей")]));
-  menu.hidden = !menu.hidden;
-};
+}
+
+let activeMenu = null;
+function closeMenu(restoreFocus = false) {
+  if (!activeMenu) return;
+  const { button, menu } = activeMenu;
+  activeMenu = null;
+  menu.hidden = true;
+  button.setAttribute("aria-expanded", "false");
+  if (restoreFocus) button.focus({ preventScroll: true });
+}
+
+function bindMenu(button, fill) {
+  const menu = document.getElementById(button.getAttribute("aria-controls"));
+  button.onclick = () => {
+    const opening = menu.hidden;
+    closeMenu();
+    if (!opening) return;
+    fill?.(menu);
+    activeMenu = { button, menu };
+    button.setAttribute("aria-expanded", "true");
+    menu.hidden = false;
+    menu.querySelector("button:enabled")?.focus({ preventScroll: true });
+  };
+  menu.addEventListener("click", (e) => {
+    if (e.target.closest("button:enabled")) closeMenu(true);
+  }, true);
+  menu.onkeydown = (e) => {
+    if (e.key !== "ArrowDown" && e.key !== "ArrowUp") return;
+    e.preventDefault();
+    const items = [...menu.querySelectorAll("button:enabled")];
+    const next = items.indexOf(document.activeElement) + (e.key === "ArrowDown" ? 1 : -1);
+    items[(next + items.length) % items.length]?.focus();
+  };
+}
+bindMenu($("#add"), fillEngineMenu);
+bindMenu($("#new-chat"), fillEngineMenu);
+bindMenu($("#chat-more"));
+
+function dismissMenu(e) {
+  if (activeMenu && !activeMenu.button.contains(e.target) && !activeMenu.menu.contains(e.target)) closeMenu();
+}
+document.addEventListener("click", dismissMenu, true);
+document.addEventListener("focusin", dismissMenu);
+document.addEventListener("keydown", (e) => {
+  if (activeMenu && e.key === "Escape") {
+    e.preventDefault();
+    closeMenu(true);
+  }
+});
 
 async function newChat(engine, file) {
   try {
@@ -835,11 +1067,10 @@ async function newChat(engine, file) {
     await openChat(chat.id);
   } catch (err) { alert(err.message); }
 }
-document.addEventListener("click", () => { $("#add-menu").hidden = true; });
 
 let chatOpenGen = 0;
 let chatRequest = null;
-let historyBefore = null, historyLoading = false;
+let historyBefore = null, historyLoading = null;
 
 async function openChat(id, found, { refreshChats = true } = {}) {
   const opening = ++chatOpenGen;
@@ -859,6 +1090,8 @@ async function openChat(id, found, { refreshChats = true } = {}) {
   }
   if (opening !== chatOpenGen) return false;
   const camera = $("#attach-camera");
+  chatSearch.close();
+  if (current?.id !== id) closeMenu();
   if (current?.id !== id && camera?.open) camera.close();
   current = data.chat;
   showAttachments();
@@ -879,7 +1112,7 @@ async function openChat(id, found, { refreshChats = true } = {}) {
   data.history.forEach((event) => render(event));
   count = data.total;
   historyBefore = data.before;
-  historyLoading = false;
+  historyLoading = null;
   showHistoryMore();
   // Голосовое расшифровывается, а запрос ушёл из другой вкладки или до перезагрузки:
   // показываем ожидание и перечитываем беседу, пока расшифровка не появится.
@@ -919,18 +1152,22 @@ function showHistoryMore() {
   const button = el("button", "history-more", historyLoading ? "Загрузка…" : "Предыдущие сообщения");
   button.id = "history-more";
   button.type = "button";
-  button.disabled = historyLoading;
-  button.onclick = loadOlderHistory;
+  button.disabled = !!historyLoading;
+  button.onclick = () => loadOlderHistory();
   $("#feed").prepend(button);
 }
 
-async function loadOlderHistory() {
+function loadOlderHistory(limit = 20) {
   if (!current || historyBefore == null || historyLoading) return false;
-  const id = current.id, gen = feedGen, opening = chatOpenGen;
-  historyLoading = true;
+  historyLoading = prependHistory(limit);
   showHistoryMore();
+  return historyLoading;
+}
+
+async function prependHistory(limit) {
+  const id = current.id, gen = feedGen, opening = chatOpenGen;
   try {
-    const data = await api(`/api/chats/${id}?before=${historyBefore}`);
+    const data = await api(`/api/chats/${id}?before=${historyBefore}&limit=${limit}`);
     if (gen !== feedGen || opening !== chatOpenGen || current?.id !== id) return false;
     const feed = $("#feed");
     const anchor = [...feed.children].find((node) => node.id !== "history-more"
@@ -952,7 +1189,7 @@ async function loadOlderHistory() {
     historyBefore = data.before;
     $("#history-more")?.remove();
     feed.prepend(...older.childNodes);
-    historyLoading = false;
+    historyLoading = null;
     showHistoryMore();
     if (anchor) feed.scrollTop += anchor.getBoundingClientRect().top - top;
     return true;
@@ -964,7 +1201,7 @@ async function loadOlderHistory() {
     return false;
   } finally {
     if (gen === feedGen && opening === chatOpenGen) {
-      historyLoading = false;
+      historyLoading = null;
       const button = $("#history-more");
       if (button) button.disabled = false;
     }
@@ -972,7 +1209,7 @@ async function loadOlderHistory() {
 }
 
 $("#feed").addEventListener("scroll", () => {
-  if ($("#feed").scrollTop < 160) loadOlderHistory();
+  if ($("#chat-search").hidden && $("#feed").scrollTop < 160) loadOlderHistory();
 }, { passive: true });
 
 function showHeader() {
@@ -992,7 +1229,8 @@ function showHeader() {
   effort.replaceChildren(el("option", "", "Авто"), ...levels.map((l) => el("option", "", l)));
   effort.options[0].value = "";
   effort.value = current.effort;
-  for (const id of ["#pick", "#files-open", "#chat-settings-open", "#delete"]) $(id).hidden = false;
+  $("#pick").hidden = false;
+  $("#chat-actions").hidden = false;
   effort.hidden = !levels.length;
   showLimits();
   // Модель беседы из Telegram меняют в боте, пока её не перенесли.
@@ -1032,6 +1270,8 @@ function deleteHint() {
 $("#delete-files").onchange = deleteHint;
 
 $("#delete").onclick = () => {
+  if (!current) return;
+  $("#delete-chat").dataset.chatId = current.id;
   $("#delete-files").checked = false;
   deleteHint();
   $("#delete-chat").returnValue = "";
@@ -1039,7 +1279,7 @@ $("#delete").onclick = () => {
 };
 
 $("#delete-chat").onclose = async () => {
-  if ($("#delete-chat").returnValue !== "ok") return;
+  if ($("#delete-chat").returnValue !== "ok" || $("#delete-chat").dataset.chatId !== current?.id) return;
   try {
     await api(`/api/chats/${current.id}?files=${$("#delete-files").checked}`, { method: "DELETE" });
     lastChat("");
@@ -1133,6 +1373,10 @@ function showTg() {
 // --- Лента ---
 
 function scrollDown(force) {
+  if (!$("#chat-search").hidden) {
+    chatSearch.refresh();
+    return;
+  }
   const feed = $("#feed");
   if (force || feed.scrollHeight - feed.scrollTop - feed.clientHeight < 200) feed.scrollTop = feed.scrollHeight;
 }
@@ -1710,7 +1954,7 @@ function openAttachmentCamera(mode) {
 // Перетаскивание файлов в беседу на компьютере: подсветка поля ввода и вложения как у 📎.
 let dragDepth = 0;
 const dragging = (e) => [...(e.dataTransfer?.types || [])].includes("Files");
-const canDrop = () => current && !$("#composer").hidden && !editing;
+const canDrop = () => current && $("#chat-search").hidden && !$("#composer").hidden && !editing;
 
 $("#chat").addEventListener("dragenter", (e) => {
   if (!dragging(e) || !canDrop()) return;
@@ -2493,13 +2737,12 @@ $("#chat-transfer-confirm").onclose = async () => {
 };
 
 $("#export").onclick = () => {
-  const dialog = $("#chat-settings");
-  const chatId = dialog.dataset.chatId;
-  if (!chatId) return;
+  if (!current) return;
+  const url = `/api/chats/${current.id}/export`;
   // Имя — как у сервера: название беседы без недопустимых в именах файлов знаков.
-  const name = dialog.dataset.chatTitle.replace(/[\\/:*?"<>|\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Беседа";
-  dialog.close();
-  return saveFile(`/api/chats/${chatId}/export`, name + ".md");
+  const name = (current.title || "").replace(/[\\/:*?"<>|\x00-\x1f]+/g, " ").replace(/\s+/g, " ").trim().slice(0, 80) || "Беседа";
+  if (canShareFiles || iosApp) return shareFile(url, name + ".md", { markdown: true });
+  return saveFile(url, name + ".md");
 };
 
 $("#files-open").onclick = () => {

@@ -293,7 +293,7 @@ function browser() {
     alert:message=>assert.fail(message),
   });
   vm.runInContext(
-    source.slice(source.indexOf('async function newChat('),source.indexOf('document.addEventListener("click", () => { $("#add-menu")')) +
+    source.slice(source.indexOf('async function newChat('),source.indexOf('let chatOpenGen =')) +
     source.slice(source.indexOf('function showAttachments('),source.indexOf('function pickAttachments(')) +
     fs.readFileSync(__dirname + '/static/image-styles.js', 'utf8'),
     styles.c

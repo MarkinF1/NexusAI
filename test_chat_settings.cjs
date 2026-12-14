@@ -7,13 +7,13 @@ const { File } = require('node:buffer');
 const root = __dirname;
 const html = fs.readFileSync(path.join(root, 'static/index.html'), 'utf8');
 const source = fs.readFileSync(path.join(root, 'static/app.js'), 'utf8');
-const css = fs.readFileSync(path.join(root, 'static/style.css'), 'utf8');
 const header = html.match(/<header>([\s\S]*?)<\/header>/)[1];
-assert.ok(header.indexOf('id="files-open"') < header.indexOf('id="chat-settings-open"'));
-assert.ok(header.indexOf('id="chat-settings-open"') < header.indexOf('id="delete"'));
-assert.ok(!header.includes('id="export"'));
-assert.ok(html.match(/<dialog id="chat-settings"[\s\S]*?id="export"[\s\S]*?<\/dialog>/));
-assert.ok(css.includes('#files-open, #chat-settings-open, #delete { order: 2; }'));
+assert.match(header, /id="new-chat"[\s\S]*id="chat-more"[\s\S]*id="chat-menu"/);
+const menu = header.match(/<div id="chat-menu"([\s\S]*?)<\/div>/)[1];
+assert.deepEqual([...menu.matchAll(/<\/svg>([^<]+)<\/button>/g)].map(m=>m[1]),
+  ['Поиск', 'Файлы', 'Поделиться', 'Сменить сеть', 'Удалить чат']);
+assert.match(menu, /<button id="chat-search-open" role="menuitem" aria-controls="chat-search">/);
+assert.match(menu, /id="delete" class="danger"/);
 const settings = source.slice(source.indexOf('// --- Настройки отдельной беседы ---'), source.indexOf('$("#files-open").onclick'));
 const saving = source.slice(source.indexOf('const iosApp ='), source.indexOf('// Файл беседы открывается'));
 const sharing = source.slice(source.indexOf('async function shareFile('), source.indexOf('// --- Окно просмотра файла ---'));
@@ -25,7 +25,7 @@ function fixture(ios) {
     showModal() { this.open = true; }, close() { this.open = false; }}; }
   for (const id of ['#chat-settings', '#chat-settings-name', '#chat-settings-open', '#export', '#chat-transfer-target',
     '#chat-transfer-status', '#chat-transfer-confirm', '#chat-transfer-description']) nodes.set(id, node());
-  const context = { File, Blob, Response,
+  const context = { File, Blob, Response, canShareFiles:ios,
     current: {id:'a'.repeat(32), title:'Работа: проект/дом?', engine:'codex'},
     NAME:{codex:'ChatGPT', claude:'Claude'}, models:{},
     options:{engine:'codex', updated:123, targets:[{engine:'claude',name:'Claude',model:'sonnet'}], blocked:''},
@@ -47,12 +47,10 @@ function fixture(ios) {
 (async () => {
   for (const ios of [false, true]) {
     const f = fixture(ios);
-    await f.nodes.get('#chat-settings-open').onclick();
-    assert.equal(f.nodes.get('#chat-settings').open, true);
-    assert.equal(f.nodes.get('#chat-settings-name').textContent, 'Работа: проект/дом?');
-    // A navigation while a dialog is open must not export another chat.
+    const sharing = f.nodes.get('#export').onclick();
     f.context.current = {id:'b'.repeat(32), title:'Другая беседа'};
-    await f.nodes.get('#export').onclick();
+    await sharing;
+    assert.equal(f.calls.length, 0, 'sharing must not load transfer options');
     assert.equal(f.nodes.get('#chat-settings').open, false);
     const url = '/api/chats/' + 'a'.repeat(32) + '/export';
     if (ios) {
@@ -69,11 +67,18 @@ function fixture(ios) {
   }
   const empty = fixture(false);
   empty.context.current.title = '';
-  await empty.nodes.get('#chat-settings-open').onclick();
   await empty.nodes.get('#export').onclick();
   assert.equal(empty.downloads[0].name, 'Беседа.md');
+  const android = fixture(false);
+  android.context.canShareFiles = true;
+  android.context.navigator.canShare = ({files}) => files[0].type === 'text/plain';
+  await android.nodes.get('#export').onclick();
+  assert.equal(android.shares[0].files[0].name, 'Работа проект дом.txt');
+  assert.equal(await android.shares[0].files[0].text(), 'История');
   const f = fixture(false), select=f.nodes.get('#chat-transfer-target'), confirmation=f.nodes.get('#chat-transfer-confirm');
   await f.nodes.get('#chat-settings-open').onclick();
+  assert.equal(f.nodes.get('#chat-settings').open, true);
+  assert.equal(f.nodes.get('#chat-settings-name').textContent, 'Работа: проект/дом?');
   assert.equal(select.disabled, false);
   assert.equal(select.children[1].value, 'claude');
   assert.equal(select.children.length, 2);

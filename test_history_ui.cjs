@@ -42,7 +42,7 @@ class Node {
 function fixture() {
   const feed = new Node('div'), nodes = new Map([['#feed', feed]]), requests = [], pending = [], limitRefreshes = [];
   const context = {AbortController, console, current: null, stream: null, count: 0, turn: [], feedGen: 0, waiting: false,
-    compactOffer: false, fixing: null, transcribing: new Map(),
+    compactOffer: false, fixing: null, transcribing: new Map(), chatSearch: {close() {}},
     NAME: {codex: 'Codex', claude: 'Claude'}, history: {replaceState() {}},
     $: id => {
       if (id === '#history-more') return feed.children.find(n => n.id === 'history-more');
@@ -53,7 +53,7 @@ function fixture() {
     el: (...args) => new Node(...args), copyBar: text => new Node('div', 'msg-actions', text),
     marked: {parse: text => text}, DOMPurify: {sanitize: text => text},
     api: url => { requests.push(url); return new Promise((resolve, reject) => pending.push({resolve, reject})); },
-    pauseVoice() {}, lastChat() {}, side() {}, showAttachments() {}, stopEdit() {}, showHeader() {}, showSize() {},
+    pauseVoice() {}, lastChat() {}, side() {}, closeMenu() {}, showAttachments() {}, stopEdit() {}, showHeader() {}, showSize() {},
     async refreshMe(catalog, chat) { limitRefreshes.push([catalog, chat]); },
     setRunning() {}, loadChats() {}, scrollDown() {}, setTimeout() {},
     alert: message => assert.fail(message),
