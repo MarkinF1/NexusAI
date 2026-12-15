@@ -252,6 +252,12 @@ async def edit(call, text, kb=None):
             raise
 
 
+def _user_label(user):
+    nick = user.get("nickname") or user["name"]
+    login = user.get("login") or user["name"]
+    return nick if nick == login else f"{nick} (@{login})"
+
+
 # --- Команды ---
 
 @dp.message(Command("start"))
@@ -267,14 +273,14 @@ async def on_start(message: Message, who, owner):
         except ValueError as e:
             await message.answer(str(e))
             return
-        await message.answer(f"Telegram привязан к пользователю {users.get(uid)['name']}.\n\n" + HELP)
+        await message.answer(f"Telegram привязан к пользователю {_user_label(users.get(uid))}.\n\n" + HELP)
         return
     if not who:
         await message.answer(LINK_HINT)
         return
     if is_group(message) and owner is None:
         users.set_group_owner(message.chat.id, who["id"])
-        await message.answer(f"Группа подключена к пользователю {who['name']}: темы — его беседы, его "
+        await message.answer(f"Группа подключена к пользователю {_user_label(who)}: темы — его беседы, его "
                              "права и лимит. Писать могут все участники с привязанным Telegram.\n\n" + HELP)
         return
     await message.answer(HELP)

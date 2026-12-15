@@ -20,6 +20,7 @@ from fastapi.responses import FileResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
+import autoupdate
 import core
 import jobs
 import push
@@ -67,6 +68,8 @@ async def lifespan(app):
     with contextlib.suppress(FileNotFoundError):
         os.remove(jobs.DRAIN)
     jobs.save_busy()
+    await asyncio.to_thread(users.migrate)
+    await asyncio.to_thread(autoupdate.reconcile)
     await asyncio.to_thread(core.refresh_engines)
     poll = asyncio.create_task(usage.poll())
     await restart_bot()
@@ -134,21 +137,22 @@ def idle(user, chat):
 # --- Вход ---
 
 class Credentials(BaseModel):
-    name: str
+    name: str = ""
+    login: str | None = None
     password: str
 
 
 @app.post("/api/login")
 def login(body: Credentials, request: Request, response: Response):
     # Обычная def: FastAPI выполнит её в пуле потоков, scrypt и sleep не держат цикл.
-    name = body.name.strip()
+    name = (body.login if body.login is not None else body.name).strip()
     if users.locked(name):
         raise HTTPException(429, "Слишком много попыток, подождите 15 минут")
     user = users.check(name, body.password)
     if not user:
         users.failed(name)
         time.sleep(1)
-        raise HTTPException(401, "Неверное имя или пароль")
+        raise HTTPException(401, "Неверный логин или пароль")
     users.succeeded(name)
     secure = (request.url.scheme == "https"
               or request.headers.get("x-forwarded-proto") == "https")
@@ -171,8 +175,37 @@ def me(user=Depends(current_user)):
     avail = users.available(data)
     spent = usage.summary(user["id"], data)
     return {**user, "engines": list(avail), "tg_bot": tg.bot_name,
+            "prefs": users.prefs(user["id"]),
             "disk": {"used": None, "quota": data["quota_mb"] * 2 ** 20},
             "limits": {e: spent[e] for e in avail}}
+
+
+@app.get("/api/me/prefs")
+def get_my_prefs(user=Depends(current_user)):
+    return users.prefs(user["id"])
+
+
+@app.put("/api/me/prefs")
+def save_my_prefs(body: dict, user=Depends(current_user)):
+    avail = users.available(users.settings(user["id"]))
+    cleaned = users.clean_prefs(body)
+    for engine, conf in cleaned["defaults"].items():
+        if conf["model"] and engine in avail:
+            reason = jobs.allowed_model(avail, engine, conf["model"], conf["effort"])
+            if reason:
+                raise HTTPException(400, reason)
+    return users.save_prefs(user["id"], cleaned)
+
+
+@app.get("/api/me/limits")
+def my_limits(user=Depends(current_user)):
+    return usage.user_limits(user["id"], users.settings(user["id"]))
+
+
+@app.get("/api/me/storage")
+def my_storage(user=Depends(current_user)):
+    data = users.settings(user["id"])
+    return usage.user_storage(user["id"], data["quota_mb"] * 2 ** 20)
 
 
 @app.get("/api/me/disk")
@@ -800,7 +833,9 @@ def user_card(uid: int, user=Depends(admin_user)):
             "stats": {"chats": len(chats), "messages": messages,
                       "last": max((c["updated"] for c in chats), default=0),
                       "running": sum(1 for owner, _ in jobs.jobs if owner == uid),
-                      "disk": usage.disk(uid), "limits": usage.summary(uid, data)},
+                      "disk": usage.disk(uid),
+                      "storage": usage.user_storage(uid, data["quota_mb"] * 2 ** 20),
+                      "limits": usage.summary(uid, data)},
             "catalog": {e: catalog[e] for e in core.engines()},
             "skills": core.skills(),
             "subscription": usage.global_snapshot()}
@@ -834,8 +869,16 @@ async def save_settings(body: dict, user=Depends(admin_user)):
         values = {name: settings.parameter(name).convert(value) for name, value in body.items()}
     except ValueError as e:
         raise HTTPException(400, str(e))
+    prev_auto = settings.get(settings.AUTO_UPDATE.name) if settings.AUTO_UPDATE.name in values else None
     for name, value in values.items():
         settings.set(name, value)
+    if settings.AUTO_UPDATE.name in values:
+        try:
+            await asyncio.to_thread(autoupdate.reconcile, True)
+        except RuntimeError as e:
+            if prev_auto is not None:
+                settings.set(settings.AUTO_UPDATE.name, prev_auto)
+            raise HTTPException(500, f"Не удалось настроить таймер автообновления: {e}")
     return settings.listing()
 
 
@@ -943,30 +986,106 @@ async def add_site_skill(file: UploadFile = File(...), user=Depends(admin_user))
 
 
 class NewUser(BaseModel):
-    name: str
+    name: str = ""
+    login: str | None = None
+    nickname: str | None = None
     password: str
     admin: bool = False
 
 
 @app.post("/api/users")
 def add_user(body: NewUser, user=Depends(admin_user)):
+    login_name = body.login if body.login is not None else body.name
     try:
-        return {"id": users.add(body.name, body.password, body.admin)}
+        return {"id": users.add(login_name, body.password, body.admin, nickname=body.nickname)}
     except ValueError as e:
         raise HTTPException(400, str(e))
 
 
+class ProfileUpdate(BaseModel):
+    login: str | None = None
+    nickname: str | None = None
+
+
+@app.patch("/api/users/{uid}/profile")
+def update_user_profile(uid: int, body: ProfileUpdate, user=Depends(current_user)):
+    if uid != user["id"] and not user["is_admin"]:
+        raise HTTPException(403, "Можно менять только свой профиль")
+    editable_account(uid, user)
+    try:
+        return users.update_profile(uid, login=body.login, nickname=body.nickname,
+                                    allow_host_access=uid == user["id"] or user.get("is_creator", False))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+
+
+@app.get("/api/users/{uid}/avatar")
+def get_user_avatar(uid: int, request: Request, user=Depends(current_user)):
+    if uid != user["id"] and not user["is_admin"]:
+        raise HTTPException(403, "Нет доступа")
+    target = users.get(uid)
+    path = Path(users.avatar_path(uid))
+    if not target or not target["avatar"] or not path.is_file():
+        raise HTTPException(404, "Иконка профиля не задана")
+    cache = "private, max-age=31536000, immutable" if request.query_params.get("v") else "private, no-cache"
+    return FileResponse(path, media_type="image/webp", headers={"Cache-Control": cache})
+
+
+@app.put("/api/users/{uid}/avatar")
+async def upload_user_avatar(uid: int, file: UploadFile = File(...), user=Depends(current_user)):
+    if uid != user["id"] and not user["is_admin"]:
+        raise HTTPException(403, "Можно менять только свой профиль")
+    editable_account(uid, user)
+    data = await upload_bytes(file, users.MAX_AVATAR_BYTES)
+    try:
+        return await asyncio.to_thread(users.set_avatar, uid, data,
+                                       allow_host_access=uid == user["id"] or user.get("is_creator", False))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+    except ValueError as e:
+        raise HTTPException(400, str(e))
+    except OSError:
+        raise HTTPException(500, "Не удалось сохранить иконку профиля")
+
+
+@app.delete("/api/users/{uid}/avatar")
+def delete_user_avatar(uid: int, user=Depends(current_user)):
+    if uid != user["id"] and not user["is_admin"]:
+        raise HTTPException(403, "Можно менять только свой профиль")
+    editable_account(uid, user)
+    try:
+        return users.clear_avatar(uid, allow_host_access=uid == user["id"] or user.get("is_creator", False))
+    except PermissionError as e:
+        raise HTTPException(403, str(e))
+    except LookupError as e:
+        raise HTTPException(404, str(e))
+
+
 class Password(BaseModel):
     password: str
+    current_password: str | None = None
 
 
 @app.post("/api/users/{uid}/password")
 def change_password(uid: int, body: Password, user=Depends(current_user)):
-    if uid != user["id"] and not user["is_admin"]:
+    self_change = uid == user["id"]
+    if not self_change and not user["is_admin"]:
         raise HTTPException(403, "Можно менять только свой пароль")
     editable_account(uid, user)
     try:
-        users.set_password(uid, body.password, allow_host_access=uid == user["id"] or user.get("is_creator", False))
+        users.set_password(
+            uid,
+            body.password,
+            current_password=body.current_password,
+            require_current=self_change,
+            allow_host_access=self_change or user.get("is_creator", False),
+        )
     except PermissionError as e:
         raise HTTPException(403, str(e))
     except ValueError as e:

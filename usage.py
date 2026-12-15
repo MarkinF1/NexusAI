@@ -430,7 +430,9 @@ def server_limits():
             own = windows(records[uid], snapshot, engine, conf, now)
             for window, period in periods.items():
                 entry = own[window]
-                period["users"].append({"id": uid, "name": account["name"], "used": entry["used"],
+                display = account.get("nickname") or account["name"]
+                period["users"].append({"id": uid, "name": display, "login": account.get("login", account["name"]),
+                                        "used": entry["used"],
                                         "left": entry["left"] if engine in available else 0})
     return result
 
@@ -464,11 +466,114 @@ def server_disk():
                     used += info.st_blocks * 512
         except FileNotFoundError:
             pass  # у нового участника может ещё не быть папки
-        accounts.append({"id": user["id"], "name": user["name"], "used": used})
+        display = user.get("nickname") or user["name"]
+        accounts.append({"id": user["id"], "name": display, "login": user.get("login", user["name"]), "used": used})
     disk_usage = shutil.disk_usage(core.DATA)
     # free — доступное сервису место без резерва файловой системы.
     other = disk_usage.total - disk_usage.free - sum(a["used"] for a in accounts)
     return {"total": disk_usage.total, "free": disk_usage.free, "other": max(0, other), "users": accounts}
+
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".gif", ".webp", ".avif", ".bmp", ".heic", ".heif", ".tif", ".tiff", ".svg", ".ico"}
+DOC_EXT = {".pdf", ".doc", ".docx", ".odt", ".rtf", ".xls", ".xlsx", ".ods", ".ppt", ".pptx", ".odp",
+           ".txt", ".md", ".markdown", ".csv", ".tsv", ".json", ".jsonl", ".xml", ".yaml", ".yml"}
+MEDIA_EXT = {".mp3", ".m4a", ".ogg", ".oga", ".opus", ".wav", ".flac", ".aac", ".mp4", ".m4v", ".mov", ".webm", ".mkv"}
+
+
+def user_limits(uid, data):
+    """Лимиты и расход одного пользователя по доступным ему сетям (для раздела «Использование и лимиты»)."""
+    avail = users.available(data)
+    with _write_lock:
+        mine, snapshot = tally(uid)
+    now = time.time()
+    result = {}
+    for engine in avail:
+        conf = users.engine_conf(data, engine)
+        own = windows(mine, snapshot, engine, conf, now)
+        tokens = (mine.get(engine) or {}).get("tokens", {"in": 0, "out": 0})
+        entry = {"tokens": tokens}
+        for window in core.WINDOWS:
+            point = _current(snapshot, engine, window, now)
+            w = own[window]
+            entry[window] = {
+                "used": w["used"],
+                "left": w["left"],
+                "limit": w["limit"],
+                "share": w["share"],
+                "subscription": w["subscription"],
+                "resets_at": w["resets_at"],
+                "seen": point.get("seen", 0) if point else 0,
+                "active": bool(point),
+            }
+        result[engine] = entry
+    return result
+
+
+def _file_kind(filename):
+    ext = os.path.splitext(filename)[1].lower()
+    if ext in IMAGE_EXT:
+        return "images"
+    if ext in DOC_EXT:
+        return "documents"
+    if ext in MEDIA_EXT:
+        return "media"
+    return "other"
+
+
+def user_storage(uid, quota=0):
+    """Занятое место одного пользователя с разбивкой по типам данных (жёсткие ссылки учитываются один раз)."""
+    root = core.user_dir(uid)
+    buckets = {"sessions": 0, "images": 0, "documents": 0, "media": 0, "voice": 0, "other": 0, "cache": 0}
+    seen = set()
+
+    def count_file(path):
+        try:
+            info = os.lstat(path)
+        except OSError:
+            return 0
+        if info.st_nlink > 1:
+            key = (info.st_dev, info.st_ino)
+            if key in seen:
+                return 0
+            seen.add(key)
+        return info.st_size
+
+    for part in ("claude", "codex-home", "agy", "chats"):
+        for current, _, names in os.walk(os.path.join(root, part)):
+            for name in names:
+                buckets["sessions"] += count_file(os.path.join(current, name))
+    for current, _, names in os.walk(os.path.join(root, "voice")):
+        for name in names:
+            buckets["voice"] += count_file(os.path.join(current, name))
+    for current, _, names in os.walk(os.path.join(root, "data")):
+        for name in names:
+            buckets[_file_kind(name)] += count_file(os.path.join(current, name))
+    for current, _, names in os.walk(os.path.join(root, "thumbs")):
+        for name in names:
+            buckets["cache"] += count_file(os.path.join(current, name))
+    if os.path.isdir(root):
+        for name in os.listdir(root):
+            path = os.path.join(root, name)
+            if os.path.isfile(path):
+                buckets["cache"] += count_file(path)
+
+    labels = [
+        ("sessions", "Сессии ИИ и история"),
+        ("images", "Изображения"),
+        ("documents", "Документы"),
+        ("media", "Аудио и видео"),
+        ("voice", "Голосовые сообщения"),
+        ("other", "Прочие файлы"),
+        ("cache", "Миниатюры и служебное"),
+    ]
+    used = sum(buckets.values())
+    free = max(0, quota - used) if quota else None
+    return {
+        "used": used,
+        "quota": quota,
+        "free": free,
+        "categories": [{"key": key, "name": label, "bytes": buckets[key]} for key, label in labels],
+    }
 
 
 def global_snapshot():

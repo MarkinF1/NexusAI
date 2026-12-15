@@ -118,7 +118,7 @@ def ensure_admin():
         return
     print("Создание первого администратора сайта (не пользователя Linux).")
     while True:
-        name = input("Имя администратора: ").strip()
+        name = input("Логин администратора: ").strip()
         if not name:
             continue
         password = getpass.getpass("Пароль: ")

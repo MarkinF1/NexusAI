@@ -102,8 +102,224 @@ class Users(unittest.TestCase):
             self.assertEqual(owner_client.put(f"/api/users/{creator}/settings", json={"quota_mb": 10}).status_code, 200)
             self.assertEqual(owner_client.put(f"/api/users/{member}/settings", json=privileged).status_code, 200)
             self.assertEqual(client.post(f"/api/users/{member}/password", json={"password": "new"}).status_code, 403)
-            self.assertEqual(owner_client.post(f"/api/users/{creator}/password", json={"password": "new"}).status_code, 200)
+            self.assertEqual(owner_client.post(f"/api/users/{creator}/password", json={"password": "new"}).status_code, 400)
+            self.assertEqual(
+                owner_client.post(f"/api/users/{creator}/password",
+                                  json={"current_password": "wrong", "password": "new"}).status_code, 400)
+            self.assertEqual(
+                owner_client.post(f"/api/users/{creator}/password",
+                                  json={"current_password": "secret", "password": "new"}).status_code, 200)
             self.assertIsNotNone(users.check("creator", "new"))
+            # Администратор может сбросить пароль другого участника (без старого пароля), если нет доступа вне песочницы.
+            regular = users.add("regular", "oldpw")
+            self.assertEqual(client.post(f"/api/users/{regular}/password", json={"password": "resetpw"}).status_code, 200)
+            self.assertIsNotNone(users.check("regular", "resetpw"))
+
+    def test_startup_version_migration_adds_empty_avatars_and_nicknames(self):
+        from fastapi.testclient import TestClient
+        import io
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data), \
+                unittest.mock.patch.object(core, "refresh_engines"), \
+                unittest.mock.patch.object(usage, "poll", new=unittest.mock.AsyncMock()), \
+                unittest.mock.patch.object(app, "restart_bot", new=unittest.mock.AsyncMock()):
+            db_path = os.path.join(data, "nexus.db")
+            with contextlib.closing(sqlite3.connect(db_path)) as conn, conn:
+                conn.execute("""
+                    CREATE TABLE users (
+                        id INTEGER PRIMARY KEY,
+                        name TEXT UNIQUE NOT NULL,
+                        pw TEXT NOT NULL,
+                        is_admin INTEGER NOT NULL DEFAULT 0,
+                        settings TEXT NOT NULL DEFAULT '{}',
+                        tg_id INTEGER,
+                        tg_name TEXT,
+                        tg_show INTEGER NOT NULL DEFAULT 0,
+                        tg_notify INTEGER NOT NULL DEFAULT 1,
+                        is_creator INTEGER NOT NULL DEFAULT 0)
+                """)
+                conn.executemany(
+                    "INSERT INTO users (id, name, pw, is_admin, is_creator) VALUES (?, ?, ?, ?, ?)",
+                    [(1, "markin", users.hash_password("pw1"), 1, 1),
+                     (2, "work", users.hash_password("pw2"), 0, 0)],
+                )
+                conn.execute("PRAGMA user_version = 1")
+            self.assertEqual(users.service_version(), 1)
+
+            # При запуске сервиса lifespan проверяет версию и мигрирует старую базу.
+            with TestClient(app.app):
+                self.assertEqual(users.service_version(), users.SERVICE_VERSION)
+                listed = users.listing()
+                self.assertEqual(
+                    [(u["id"], u["login"], u["nickname"], u["avatar"], u["avatar_url"]) for u in listed],
+                    [(1, "markin", "markin", "", ""), (2, "work", "work", "", "")],
+                )
+
+            # После изменения никнейма и загрузки аватара повторный запуск не затирает их.
+            buf = io.BytesIO()
+            Image.new("RGB", (400, 200), (40, 120, 200)).save(buf, "PNG")
+            users.update_profile(1, nickname="Никита")
+            with_avatar = users.set_avatar(1, buf.getvalue())
+            self.assertTrue(with_avatar["avatar"])
+            self.assertTrue(os.path.isfile(users.avatar_path(1)))
+
+            self.assertEqual(users.migrate(), (users.SERVICE_VERSION, users.SERVICE_VERSION))
+            after = users.get(1)
+            self.assertEqual((after["login"], after["nickname"], after["avatar"]),
+                             ("markin", "Никита", with_avatar["avatar"]))
+
+            # Если файл аватара удалён с диска, проверка при старте аккуратно возвращает пустую иконку.
+            os.remove(users.avatar_path(1))
+            users.migrate()
+            self.assertEqual(users.get(1)["avatar"], "")
+            self.assertEqual(users.get(1)["avatar_url"], "")
+
+    def test_login_nickname_separation_and_avatar_lifecycle(self):
+        from fastapi.testclient import TestClient
+        import io
+        from PIL import Image
+
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data):
+            creator = users.add("owner", "secret", admin=True, nickname="Создатель")
+            admin = users.add("admin", "secret", admin=True)
+            member = users.add("ivan", "secret", nickname="Иван")
+            self.assertEqual(users.get(admin)["nickname"], "admin")
+            self.assertEqual(users.get(member)["nickname"], "Иван")
+            self.assertEqual(users.get(member)["avatar"], "")
+
+            # Вход работает только по логину, а не по никнейму.
+            anon = TestClient(app.app)
+            self.assertEqual(anon.post("/api/login", json={"name": "Иван", "password": "secret"}).status_code, 401)
+            res = anon.post("/api/login", json={"name": "ivan", "password": "secret"})
+            self.assertEqual(res.status_code, 200)
+            self.assertEqual((res.json()["login"], res.json()["nickname"]), ("ivan", "Иван"))
+
+            member_client = TestClient(app.app, cookies={app.COOKIE: users.login(member)})
+            admin_client = TestClient(app.app, cookies={app.COOKIE: users.login(admin)})
+            creator_client = TestClient(app.app, cookies={app.COOKIE: users.login(creator)})
+
+            # Одинаковые никнеймы у разных пользователей допустимы, одинаковые логины — нет.
+            r = member_client.patch(f"/api/users/{member}/profile", json={"nickname": "Создатель", "login": "ivan_new"})
+            self.assertEqual(r.status_code, 200)
+            self.assertEqual((r.json()["login"], r.json()["nickname"]), ("ivan_new", "Создатель"))
+            self.assertIsNone(users.check("ivan", "secret"))
+            self.assertIsNotNone(users.check("ivan_new", "secret"))
+            self.assertEqual(
+                member_client.patch(f"/api/users/{member}/profile", json={"login": "owner"}).status_code, 400)
+            self.assertEqual(
+                member_client.patch(f"/api/users/{admin}/profile", json={"nickname": "Хак"}).status_code, 403)
+            self.assertEqual(
+                admin_client.patch(f"/api/users/{creator}/profile", json={"nickname": "Хак"}).status_code, 403)
+
+            # Пустая иконка -> 404, загрузка -> квадратный WebP 256x256, удаление -> снова пустая иконка.
+            self.assertEqual(member_client.get(f"/api/users/{member}/avatar").status_code, 404)
+            self.assertEqual(
+                member_client.put(f"/api/users/{member}/avatar",
+                                  files={"file": ("bad.txt", b"not-an-image", "text/plain")}).status_code, 400)
+            raw = io.BytesIO()
+            Image.new("RGBA", (320, 180), (10, 200, 120, 180)).save(raw, "PNG")
+            up = member_client.put(f"/api/users/{member}/avatar",
+                                   files={"file": ("ava.png", raw.getvalue(), "image/png")})
+            self.assertEqual(up.status_code, 200)
+            self.assertTrue(up.json()["avatar"])
+            self.assertIn(f"/api/users/{member}/avatar?v=", up.json()["avatar_url"])
+
+            got = member_client.get(up.json()["avatar_url"])
+            self.assertEqual(got.status_code, 200)
+            self.assertEqual(got.headers["content-type"], "image/webp")
+            with Image.open(io.BytesIO(got.content)) as saved_img:
+                self.assertEqual((saved_img.format, saved_img.size), ("WEBP", (256, 256)))
+
+            # Обычный участник не может читать чужой аватар, администратор — может.
+            self.assertEqual(admin_client.get(up.json()["avatar_url"]).status_code, 200)
+            other = users.add("other", "secret")
+            other_client = TestClient(app.app, cookies={app.COOKIE: users.login(other)})
+            self.assertEqual(other_client.get(f"/api/users/{member}/avatar").status_code, 403)
+
+            # Защита профиля с доступом вне песочницы от не-создателя.
+            creator_client.put(f"/api/users/{member}/settings",
+                               json={"access": {"codex": {"full_access": True}}})
+            self.assertEqual(
+                admin_client.patch(f"/api/users/{member}/profile", json={"nickname": "Тест"}).status_code, 403)
+            self.assertEqual(admin_client.delete(f"/api/users/{member}/avatar").status_code, 403)
+
+            cleared = member_client.delete(f"/api/users/{member}/avatar")
+            self.assertEqual(cleared.status_code, 200)
+            self.assertEqual((cleared.json()["avatar"], cleared.json()["avatar_url"]), ("", ""))
+            self.assertFalse(os.path.exists(users.avatar_path(member)))
+            self.assertEqual(member_client.get(f"/api/users/{member}/avatar").status_code, 404)
+
+    def test_personal_prefs_limits_and_storage_api(self):
+        from fastapi.testclient import TestClient
+
+        catalog = {
+            "claude": [
+                {"slug": "sonnet", "name": "Sonnet", "about": "Fast", "efforts": ["low", "high"]},
+                {"slug": "opus", "name": "Opus", "about": "Deep", "efforts": ["high"]},
+            ],
+            "codex": [
+                {"slug": "gpt-6", "name": "GPT-6", "about": "Code", "efforts": ["medium", "high"]},
+            ],
+            "agy": [],
+        }
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data), \
+                unittest.mock.patch.object(core, "engines", return_value=["claude", "codex"]), \
+                unittest.mock.patch.object(core, "models", return_value=catalog):
+            uid = users.add("alice", "pw")
+            users.save_settings(uid, {"quota_mb": 10})
+            client = TestClient(app.app, cookies={app.COOKIE: users.login(uid)})
+
+            # Личные настройки: модели по умолчанию и уведомления.
+            prefs = client.get("/api/me/prefs").json()
+            self.assertTrue(prefs["notifications"]["enabled"])
+            self.assertEqual(prefs["defaults"]["claude"], {"model": "", "effort": ""})
+
+            saved = client.put("/api/me/prefs", json={
+                "defaults": {"claude": {"model": "opus", "effort": "high"},
+                             "codex": {"model": "gpt-6", "effort": "medium"}},
+                "notifications": {"enabled": True, "reply_ready": True, "errors": False, "limits": True},
+            })
+            self.assertEqual(saved.status_code, 200)
+            self.assertEqual(saved.json()["defaults"]["claude"], {"model": "opus", "effort": "high"})
+            self.assertFalse(saved.json()["notifications"]["errors"])
+
+            # Недоступная модель отклоняется.
+            self.assertEqual(client.put("/api/me/prefs", json={
+                "defaults": {"claude": {"model": "nonexistent", "effort": ""}},
+            }).status_code, 400)
+
+            # Новый чат подхватывает выбранные пользователем модель и уровень рассуждения.
+            chat = jobs.new_chat(uid, "claude")
+            self.assertEqual((chat["model"], chat["effort"]), ("opus", "high"))
+            codex_chat = jobs.new_chat(uid, "codex")
+            self.assertEqual((codex_chat["model"], codex_chat["effort"]), ("gpt-6", "medium"))
+
+            # Личные лимиты ИИ.
+            usage.store("codex", {"five_hour": (25, time.time() + 3600)})
+            limits = client.get("/api/me/limits").json()
+            self.assertEqual(set(limits), {"claude", "codex"})
+            self.assertTrue(limits["codex"]["five_hour"]["active"])
+            self.assertEqual(limits["codex"]["five_hour"]["left"], 75.0)
+
+            # Хранилище по типам данных с дедупликацией жёстких ссылок.
+            udir = pathlib.Path(core.user_dir(uid))
+            (udir / "data" / "library").mkdir(parents=True, exist_ok=True)
+            (udir / "data" / "workspaces" / "c1").mkdir(parents=True, exist_ok=True)
+            (udir / "voice" / "c1").mkdir(parents=True, exist_ok=True)
+            img = udir / "data" / "library" / "pic.png"
+            img.write_bytes(b"a" * 1000)
+            os.link(img, udir / "data" / "workspaces" / "c1" / "pic.png")
+            (udir / "data" / "library" / "doc.pdf").write_bytes(b"b" * 2000)
+            (udir / "voice" / "c1" / "v.webm").write_bytes(b"c" * 500)
+
+            storage = client.get("/api/me/storage").json()
+            by_key = {c["key"]: c["bytes"] for c in storage["categories"]}
+            self.assertEqual(by_key["images"], 1000)
+            self.assertEqual(by_key["documents"], 2000)
+            self.assertEqual(by_key["voice"], 500)
+            self.assertEqual(storage["quota"], 10 * 2 ** 20)
+            self.assertEqual(storage["free"], storage["quota"] - storage["used"])
 
 
 class Lockout(unittest.TestCase):

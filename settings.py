@@ -34,6 +34,8 @@ class Parameter:
 
     @property
     def kind(self):
+        if isinstance(self.default, dict):
+            return "auto_update"
         if isinstance(self.default, list):
             return "list"
         return "int" if isinstance(self.default, int) else "str"
@@ -53,6 +55,48 @@ class Parameter:
     def convert(self, value, strict=True):
         """Значение к типу параметра; не подходит — ValueError с понятным текстом.
         strict=False — без сверки с каталогом (при запуске его ещё нет)."""
+        if self.kind == "auto_update":
+            if not isinstance(value, dict):
+                raise ValueError(f"«{self.title}»: ожидается объект настроек")
+            enabled = bool(value.get("enabled", False))
+            raw_days = value.get("days", [])
+            if not isinstance(raw_days, list):
+                if strict:
+                    raise ValueError(f"«{self.title}»: неверный список дней недели")
+                raw_days = []
+            picked_days = {}
+            for item in raw_days:
+                day = str(item).strip().lower()
+                if day in AUTO_UPDATE_DAYS:
+                    picked_days[day] = True
+                elif strict and day:
+                    raise ValueError(f"«{self.title}»: неизвестный день недели — {item}")
+            days = [d for d in AUTO_UPDATE_DAYS if d in picked_days]
+
+            raw_hours = value.get("hours", [])
+            if not isinstance(raw_hours, list):
+                if strict:
+                    raise ValueError(f"«{self.title}»: неверный список часов")
+                raw_hours = []
+            picked_hours = {}
+            for item in raw_hours:
+                try:
+                    hour = int(str(item).strip())
+                except ValueError:
+                    if strict:
+                        raise ValueError(f"«{self.title}»: неверный час — {item}") from None
+                    continue
+                if 0 <= hour <= 23:
+                    picked_hours[hour] = True
+                elif strict:
+                    raise ValueError(f"«{self.title}»: час должен быть от 0 до 23")
+            hours = sorted(picked_hours)
+
+            if enabled and (not days or not hours):
+                if strict:
+                    raise ValueError(f"«{self.title}»: выберите хотя бы один день недели и один час")
+                enabled = False
+            return {"enabled": enabled, "days": days, "hours": hours}
         if self.kind == "list":
             # Из .env и старых файлов приходит строкой: «[claude, codex]» или «claude, codex».
             items = value if isinstance(value, list) else str(value or "").strip("[] ").split(",")
@@ -89,6 +133,13 @@ def agy_catalog():
     return [("", "Первая в каталоге Gemini")] + [(m["slug"], m["name"]) for m in core.agy_models()]
 
 
+AUTO_UPDATE_DAYS = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")
+AUTO_UPDATE_HOURS = tuple(range(24))
+
+AUTO_UPDATE = Parameter(
+    "auto_update", "Автообновление",
+    "Автоматически запускать update.sh (git pull и перезапуск сервера) по выбранному расписанию.",
+    {"enabled": False, "days": [], "hours": []})
 CLAUDE_MODEL = Parameter(
     "claude_model", "Модель Claude по умолчанию", "С какой моделью создаются новые беседы Claude.",
     "sonnet", ("NEXUS_MODEL",), ("opus", "sonnet", "haiku"), aliases=("model",))
@@ -135,7 +186,7 @@ UPDATE_WAIT = Parameter(
     1800, ("NEXUS_UPDATE_WAIT",))
 
 # Порядок — порядок полей в форме.
-PARAMETERS = (CLAUDE_MODEL, CODEX_MODEL, AGY_MODEL, TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
+PARAMETERS = (AUTO_UPDATE, CLAUDE_MODEL, CODEX_MODEL, AGY_MODEL, TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
 BY_NAME = {p.name: p for p in PARAMETERS}
 
 _values = {}
@@ -178,6 +229,8 @@ def initial(param, file_env=None):
                 return param.convert(raw, strict=False)
             except ValueError:
                 break  # кривое значение в .env — берём по умолчанию
+    if isinstance(param.default, dict):
+        return {k: list(v) if isinstance(v, list) else v for k, v in param.default.items()}
     return list(param.default) if isinstance(param.default, list) else param.default
 
 

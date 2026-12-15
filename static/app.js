@@ -417,12 +417,12 @@ function deviceName() {
 
 // Галочка под именем в «Настройках». Включение просит разрешение, подписывает устройство и
 // присылает пробное уведомление; выключение отписывает. Не поддерживается — галочка серая и почему.
-async function showPush() {
-  const box = $("#push-account");
+async function showPush(box = $("#push-account")) {
+  if (!box) return;
   const l = el("label", "check");
   const input = el("input");
   input.type = "checkbox";
-  l.append(input, "Уведомлять о новых сообщениях");
+  l.append(input, "Push-уведомления на этом устройстве");
   const hint = (text) => { input.disabled = true; box.replaceChildren(l, el("div", "muted", text)); };
   box.replaceChildren(l);
   if (!pushReady) {
@@ -440,7 +440,7 @@ async function showPush() {
     try {
       if (input.checked) {
         // Разрешение — сразу по нажатию: после await iOS сочтёт запрос не пользовательским.
-        if (await Notification.requestPermission() !== "granted") return showPush();
+        if (await Notification.requestPermission() !== "granted") return showPush(box);
         const { key } = await api("/api/push/key");
         sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: urlKey(key) });
         await api("/api/push", { method: "POST", json: { subscription: sub.toJSON(), label: deviceName() } });
@@ -509,15 +509,7 @@ $("#login").onsubmit = async (e) => {
 $("#logout").onclick = async () => {
   pauseVoice(); await api("/api/logout", { method: "POST" }); location.reload(); };
 
-$("#passwd").onclick = async () => {
-  const password = prompt("Новый пароль");
-  if (!password) return;
-  try {
-    await api(`/api/users/${me.id}/password`, { method: "POST", json: { password } });
-    alert("Пароль изменён, войдите заново");
-    location.reload();
-  } catch (err) { alert(err.message); }
-};
+$("#passwd").onclick = () => openPasswordEditor(profileEditorState?.user || me);
 
 // Ярлык iPhone запускает корневой адрес; последнюю беседу храним отдельно для каждого аккаунта.
 function lastChat(id) {
@@ -542,7 +534,6 @@ async function start() {
   models = availableModels;
   $("#login").hidden = true;
   $("#main").hidden = false;
-  $("#me").textContent = me.name;
   $("#settings").classList.toggle("admin", me.is_admin);
   showMe();
   showTg();
@@ -629,6 +620,30 @@ function diskQuotaText(used, quota) {
 let diskFull = false;
 
 function showMe() {
+  if (me.nickname || me.name) {
+    const nick = me.nickname || me.name;
+    const login = me.login || me.name || "";
+    $("#me").textContent = nick;
+    const sub = $("#me-login");
+    sub.textContent = "@" + login;
+    sub.hidden = !login || nick === login;
+    const av = $("#me-avatar");
+    const setEmpty = () => {
+      av.dataset.empty = "true";
+      av.replaceChildren();
+      av.innerHTML = '<svg aria-hidden="true"><use href="#i-user"/></svg>';
+    };
+    if (me.avatar_url) {
+      delete av.dataset.empty;
+      const img = el("img");
+      img.src = me.avatar_url;
+      img.alt = "";
+      img.onerror = setEmpty;
+      av.replaceChildren(img);
+    } else {
+      setEmpty();
+    }
+  }
   $("#telegram-open").hidden = !me.tg_bot;
   const disk = me.disk;
   diskFull = disk.used != null && !!disk.quota && disk.used >= disk.quota;
@@ -1044,7 +1059,7 @@ function bindMenu(button, fill) {
     items[(next + items.length) % items.length]?.focus();
   };
 }
-bindMenu($("#add"), fillEngineMenu);
+bindMenu($("#side-new-chat"), fillEngineMenu);
 bindMenu($("#new-chat"), fillEngineMenu);
 bindMenu($("#chat-more"));
 
@@ -1296,6 +1311,13 @@ function side(open) {
 $("#menu").onclick = () => side(true);
 $("#scrim").onclick = () => side(false);
 
+for (const id of ["services", "tasks"]) {
+  $("#" + id + "-open").onclick = () => {
+    side(false);
+    $("#" + id).showModal();
+  };
+}
+
 // --- Telegram ---
 
 function tgIcon() {
@@ -1327,13 +1349,17 @@ $("#telegram-open").onclick = async () => {
 };
 
 // Блок в «Настройках»: привязка аккаунта и две галочки. Без бота блока нет.
-function showTg() {
-  const box = $("#tg-account");
-  box.hidden = !me.tg_bot && !me.tg;
-  if (box.hidden) return;
+function showTg(box = $("#tg-account")) {
+  if (!box) return;
+  if (!me.tg_bot && !me.tg) {
+    box.replaceChildren(el("p", "muted", "Бот Telegram не подключён администратором."));
+    return;
+  }
   const head = el("div", "tg-head");
-  head.append(tgIcon(), el("span", "", me.tg ? `Telegram: ${me.tg.name}` : "Telegram не привязан"));
-  const button = el("button", "", me.tg ? "Отвязать" : "Привязать Telegram");
+  head.append(tgIcon(), el("span", "", me.tg ? `Привязан аккаунт: ${me.tg.name}` : "Telegram не привязан к аккаунту"));
+  const actions = el("div", "actions");
+  const button = el("button", me.tg ? "danger" : "primary", me.tg ? "Отвязать Telegram" : "Привязать Telegram");
+  button.type = "button";
   button.onclick = async () => {
     try {
       if (me.tg) {
@@ -1344,10 +1370,11 @@ function showTg() {
         alert("В Telegram нажмите «Запустить» у бота, затем закройте это окно.");
       }
       await refreshMe();
-      showTg();
+      showTg(box);
       loadChats();
     } catch (err) { alert(err.message); }
   };
+  actions.append(button);
   box.replaceChildren(head);
   if (me.tg) {
     const option = (label, key) => {
@@ -1365,9 +1392,9 @@ function showTg() {
       l.append(input, label);
       return l;
     };
-    box.append(option("Показывать беседы из Telegram", "show"), option("Сообщать о готовых ответах", "notify"));
+    box.append(option("Отправлять уведомления в Telegram", "notify"), option("Показывать беседы из Telegram", "show"));
   }
-  box.append(button);
+  box.append(actions);
 }
 
 // --- Лента ---
@@ -2982,28 +3009,43 @@ const ACCESS_MORE = {
     ],
   },
 };
-let card = null, cardTab = "info";
+let card = null, cardTab = "engines", cardLimitsEngine = null, cardAccessEngine = null;
 const mobile = matchMedia("(max-width: 760px)");
 
 // Шаг окна настроек. На компьютере видно всё сразу, на телефоне — один шаг:
 // list (аккаунт и участники) → user (разделы участника) → section (раздел).
 function setLevel(level) {
   $("#settings").dataset.level = level;
-  const title = level === "user" ? card.user.name
-    : level === "section" ? (card ? TABS[cardTab] : $("#card h3")?.textContent) : "Настройки";
+  const title = level === "section" ? ($("#card h3")?.textContent || "Настройки") : "Настройки";
   $("#settings-title").textContent = mobile.matches ? title : "Настройки";
 }
 
-$("#settings-back").onclick = () => setLevel($("#settings").dataset.level === "section" && card ? "user" : "list");
+$("#settings-back").onclick = () => setLevel("list");
+
+function setUsersLevel(level) {
+  const dialog = $("#users-dialog");
+  if (!dialog) return;
+  dialog.dataset.level = level;
+  const title = level === "user" ? displayName(card?.user)
+    : level === "section" ? (card ? TABS[cardTab] : $("#users-card h3")?.textContent || "Участники") : "Участники";
+  $("#users-dialog-title").textContent = mobile.matches ? title : "Участники";
+}
+
+if ($("#users-back")) $("#users-back").onclick = () => setUsersLevel($("#users-dialog").dataset.level === "section" && card ? "user" : "list");
 
 async function loadUsers(select, live = () => true) {
   const list = await api("/api/users");
   if (!live()) return;
   $("#users-list").replaceChildren(...list.map((u) => {
     const li = el("li");
-    const b = el("button", card?.user.id === u.id ? "active" : "",
-      u.name + (u.is_creator ? " · Создатель" : u.is_admin ? " ★" : ""));
+    const b = el("button", "user-item" + (card?.user.id === u.id ? " active" : ""));
+    b.type = "button";
     b.dataset.id = u.id;
+    const meta = el("span", "user-item-meta");
+    const role = u.is_creator ? " · Создатель" : u.is_admin ? " ★" : "";
+    meta.append(el("span", "user-item-name", displayName(u) + role));
+    if (displayName(u) !== loginOf(u)) meta.append(el("span", "user-item-login muted", "@" + loginOf(u)));
+    b.append(avatarNode(u, "avatar-xs"), meta);
     b.onclick = () => openCard(u.id);
     li.append(b);
     return li;
@@ -3023,7 +3065,7 @@ async function openCard(uid, stay) {
   card.saved = JSON.stringify(card.settings);
   document.querySelectorAll("#users-list button").forEach((b) => b.classList.toggle("active", b.dataset.id == card.user.id));
   showCard();
-  if (!stay) setLevel("user");
+  if (!stay) setUsersLevel("user");
 }
 
 function checkbox(label, checked, onchange, disabled) {
@@ -3074,8 +3116,39 @@ function listField(label, list, onchange, placeholder) {
 }
 
 function changed() {
-  const save = $("#card .actions.save");
+  const save = $("#users-card .actions.save");
   if (save) save.hidden = JSON.stringify(card.settings) === card.saved;
+}
+
+function displayName(u) {
+  return u?.nickname || u?.name || "";
+}
+
+function loginOf(u) {
+  return u?.login || u?.name || "";
+}
+
+function fillAvatar(box, u) {
+  const setEmpty = () => {
+    box.dataset.empty = "true";
+    box.replaceChildren();
+    box.innerHTML = '<svg aria-hidden="true"><use href="#i-user"/></svg>';
+  };
+  if (u?.avatar_url) {
+    delete box.dataset.empty;
+    const img = el("img");
+    img.src = u.avatar_url;
+    img.alt = "";
+    img.onerror = setEmpty;
+    box.replaceChildren(img);
+  } else {
+    setEmpty();
+  }
+  return box;
+}
+
+function avatarNode(u, cls = "") {
+  return fillAvatar(el("span", ("avatar " + cls).trim()), u);
 }
 
 function row(name, value) {
@@ -3086,87 +3159,223 @@ function row(name, value) {
   return tr;
 }
 
-const TABS = { info: "Информация", memory: "Память", access: "Доступ", engines: "Сети" };
+const TABS = { engines: "Использование и лимиты", memory: "Хранилище", access: "Доступ" };
+
+function engineTabBar(engines, activeEngine, idPrefix, panelId, onSelect) {
+  const tabs = el("div", "limit-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Нейросети");
+  const select = (engine) => {
+    for (const tab of tabs.children) {
+      const active = tab.dataset.engine === engine;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    onSelect(engine);
+  };
+  engines.forEach((engine, i) => {
+    const button = el("button");
+    button.type = "button";
+    button.id = idPrefix + engine;
+    button.dataset.engine = engine;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", panelId);
+    button.append(engineLabel(engine));
+    button.onclick = () => select(engine);
+    button.onkeydown = (event) => {
+      const n = engines.length;
+      const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(engines[next]);
+      tabs.children[next].focus();
+    };
+    tabs.append(button);
+  });
+  select(engines.includes(activeEngine) ? activeEngine : engines[0]);
+  return tabs;
+}
 
 function showCard() {
   const { user, settings, stats } = card;
   const quota = settings.quota_mb * 2 ** 20;
   const protectedAccount = user.is_creator && user.id !== me.id;
-  if (protectedAccount) cardTab = "info";
-  const tabs = el("nav", "tabs");
-  for (const [id, name] of Object.entries(TABS)) {
-    if (protectedAccount && id !== "info") continue;
-    const b = el("button", id === cardTab ? "active" : "", name);
-    b.onclick = () => { cardTab = id; showCard(); setLevel("section"); };
-    tabs.append(b);
+  if (!TABS[cardTab]) cardTab = "engines";
+  const hasHostAccess = Object.values(settings.access || {}).some((access) => access.full_access || access.unsandboxed);
+  const canEditProfile = !protectedAccount && (user.id === me.id || me.is_creator || !hasHostAccess);
+
+  const overview = el("div", "user-overview");
+  const profile = el(canEditProfile ? "button" : "div",
+    "account-profile user-profile" + (canEditProfile ? " user-profile-btn" : ""));
+  if (canEditProfile) {
+    profile.type = "button";
+    profile.id = "user-profile-open";
+    profile.title = "Редактировать профиль и пароль";
+    profile.onclick = () => openProfileEditor(user);
   }
+  const sub = el("div", "account-sub");
+  const login = loginOf(user);
+  if (login) sub.append(el("span", "muted", "@" + login));
+  const role = user.is_creator ? "Создатель" : user.is_admin ? "Администратор" : "";
+  if (role) sub.append(el("span", "muted", "· " + role));
+  profile.append(avatarNode(user, "avatar-xl"), el("span", "user-profile-name", displayName(user)), sub);
+  overview.append(profile);
+
+  const summary = el("dl", "user-summary");
+  for (const [label, value] of [
+    ["Бесед", String(stats.chats ?? 0)],
+    ["Сообщений", String(stats.messages ?? 0)],
+    ["Последняя активность", when(stats.last)],
+  ]) {
+    const item = el("div", "user-summary-item");
+    item.append(el("dt", "", label), el("dd", "", value));
+    summary.append(item);
+  }
+  overview.append(summary);
+
+  if (!protectedAccount) {
+    const nav = el("nav", "tabs user-nav");
+    for (const [id, name] of Object.entries(TABS)) {
+      const b = el("button", id === cardTab ? "active" : "", name);
+      b.type = "button";
+      b.onclick = () => { cardTab = id; showCard(); setUsersLevel("section"); };
+      nav.append(b);
+    }
+    overview.append(nav);
+  } else {
+    overview.append(el("p", "muted user-protected-note", "Аккаунтом управляет создатель."));
+  }
+
+  if (!protectedAccount && user.id !== me.id) {
+    const delWrap = el("div", "user-overview-actions");
+    const del = el("button", "danger", "Удалить участника");
+    del.type = "button";
+    del.onclick = async () => {
+      const label = displayName(user) === loginOf(user) ? displayName(user) : `${displayName(user)} (@${loginOf(user)})`;
+      if (!confirm(`Удалить ${label} со всеми беседами и файлами?`)) return;
+      try {
+        await api(`/api/users/${user.id}`, { method: "DELETE" });
+        card = null;
+        $("#users-card").replaceChildren(el("p", "muted", "Выберите участника слева."));
+        setUsersLevel("list");
+        loadUsers();
+      } catch (e) { alert(e.message); }
+    };
+    delWrap.append(del);
+    overview.append(delWrap);
+  }
+
+  if (protectedAccount) {
+    $("#users-card").replaceChildren(overview);
+    changed();
+    return;
+  }
+
   const panel = el("div", "panel");
   // Перерисовка той же вкладки (например, по галочке сети) не сбрасывает прокрутку.
   panel.dataset.key = `${user.id}:${cardTab}`;
-  const old = $("#card .panel");
+  const old = $("#users-card .panel");
   const top = old?.dataset.key === panel.dataset.key ? old.scrollTop : 0;
-  panel.append(el("h3", "", user.name + (user.is_creator ? " (создатель)" : user.is_admin ? " (админ)" : "")));
+  panel.append(el("h3", "", TABS[cardTab]));
 
-  if (cardTab === "info") {
-    const t = el("table", "info");
-    t.append(row("Бесед", stats.chats), row("Сообщений", stats.messages),
-      row("Отвечает сейчас", stats.running || "нет"), row("Последняя активность", when(stats.last)),
-      row("Диск", diskQuotaText(stats.disk.total, quota)), row("Telegram", user.tg ? user.tg.name : "не привязан"));
-    for (const engine of Object.keys(card.catalog)) {
-      const x = stats.limits[engine];
-      for (const w of Object.keys(WINDOW)) {
-        t.append(row(engineLabel(engine, `${NAME[engine]}, ${WINDOW[w]}`),
-          limitText(x[w])
-          + (x[w].resets_at ? `, сброс ${when(x[w].resets_at)}` : "")));
-      }
-      t.append(row(engineLabel(engine, `${NAME[engine]}, токенов всего`), `вход ${x.tokens.in.toLocaleString("ru")}, выход ${x.tokens.out.toLocaleString("ru")}`));
-      const g = card.subscription[engine];
-      if (g) t.append(row(engineLabel(engine, `${NAME[engine]}, остаток подписки`),
-        Object.keys(WINDOW).filter((w) => g[w])
-          .map((w) => `${WINDOW[w]} ${percent(remainingPercent(x[w].subscription))}`).join(", ")));
-    }
-    panel.append(t, el("p", "muted", "Остаток личной квоты ограничен остатком общей подписки. На общую подписку влияют запросы других профилей, бота и CLI. Точность оценки около 1%."));
-    const actions = el("div", "actions");
-    const hasHostAccess = Object.values(settings.access).some((access) => access.full_access || access.unsandboxed);
-    if (!protectedAccount && (user.id === me.id || me.is_creator || !hasHostAccess)) {
-      const pw = el("button", "", "Сменить пароль");
-      pw.onclick = async () => {
-        const password = prompt(`Новый пароль для ${user.name}`);
-        if (password) await api(`/api/users/${user.id}/password`, { method: "POST", json: { password } }).then(() => alert("Пароль изменён")).catch((e) => alert(e.message));
+  if (cardTab === "engines") {
+    const engines = Object.keys(card.catalog);
+    if (!engines.length) {
+      panel.append(el("p", "muted", "На сервере нет подключённых нейросетей."));
+    } else {
+      const content = el("div", "user-engine-panel");
+      content.id = "user-limits-panel";
+      content.setAttribute("role", "tabpanel");
+      const renderEngine = (engine) => {
+        cardLimitsEngine = engine;
+        content.setAttribute("aria-labelledby", "user-limits-tab-" + engine);
+        const list = card.catalog[engine] || [];
+        const conf = settings.engines[engine];
+        const box = el("section", "disk-stats user-engine-card");
+        box.dataset.engine = engine;
+        const toggle = el("div", "user-engine-toggle");
+        toggle.append(checkbox(engineLabel(engine), conf.on, (v) => { conf.on = v; showCard(); }));
+        box.append(toggle);
+
+        for (const [w, title, fieldLabel, limitKey] of [
+          ["five_hour", "Лимит на 5 часов", "Лимит 5 часов, %:", "limit_5h"],
+          ["seven_day", "Недельный лимит", "Неделя, %:", "limit_week"],
+        ]) {
+          const win = el("section", "limit-window");
+          win.append(el("h5", "", title));
+          const rowBox = el("div", "user-limit-row");
+          const chartWrap = el("div", "user-limit-chart");
+          const period = stats.limits?.[engine]?.[w];
+          const subWin = card.subscription?.[engine]?.[w];
+          const active = !!(subWin && (!subWin.resets_at || subWin.resets_at * 1000 > Date.now()))
+            || !!(period?.resets_at && period.resets_at * 1000 > Date.now());
+          const details = [];
+          if (active && period) {
+            const limit = period.limit ?? 100;
+            const rawLeft = period.left ?? Math.max(0, Math.min(limit - (period.used ?? 0), 100 - (period.subscription ?? 0)));
+            const available = limit > 0 ? Math.max(0, Math.min(100, Math.round((rawLeft / limit) * 10000) / 100)) : 0;
+            const used = limit > 0 ? Math.max(0, Math.min(100, Math.round((100 - available) * 100) / 100)) : 0;
+            const parts = [
+              { name: "Использовано", value: used, sector: used, color: userColor(user.id) },
+              { name: "Доступно", value: available, sector: limit > 0 ? available : 100, color: "var(--disk-free)" },
+            ];
+            chartWrap.append(statsChart(parts, 100, available, percent));
+            if (period.resets_at) details.push(`Сброс ${when(period.resets_at)}`);
+            if (subWin?.seen) details.push(`Данные на ${when(subWin.seen)}`);
+          } else {
+            chartWrap.append(el("p", "muted", "Нет данных за текущий период."));
+          }
+          const limitWrap = el("div", "user-limit-input");
+          limitWrap.append(numberField(fieldLabel, conf[limitKey], (v) => { conf[limitKey] = v; }, !conf.on, 100));
+          rowBox.append(chartWrap, limitWrap);
+          win.append(rowBox);
+          if (details.length) win.append(el("p", "muted", details.join(" · ")));
+          box.append(win);
+        }
+
+        const modelsBox = el("div", "user-models-box");
+        modelsBox.append(el("h5", "", "Доступные модели и рассуждение"));
+        for (const m of list) {
+          const rule = conf.models[m.slug];
+          const model = el("div", "model");
+          const head = checkbox(m.name, rule.on, (v) => { rule.on = v; showCard(); }, !conf.on);
+          head.title = m.about;
+          model.append(head);
+          const efforts = el("div", "efforts");
+          for (const level of m.efforts) {
+            efforts.append(checkbox(level, rule.efforts.includes(level), (v) => {
+              rule.efforts = v ? [...rule.efforts, level] : rule.efforts.filter((x) => x !== level);
+            }, !conf.on || !rule.on));
+          }
+          model.append(efforts);
+          modelsBox.append(model);
+        }
+        modelsBox.append(el("p", "muted", "Лимит — доля общего окна подписки на этого пользователя: 100% — без лимита. Уровень «авто» доступен, только если отмечены все уровни модели."));
+        box.append(modelsBox);
+        content.replaceChildren(box);
       };
-      actions.append(pw);
+      const tabs = engineTabBar(engines, cardLimitsEngine, "user-limits-tab-", content.id, renderEngine);
+      panel.append(tabs, content);
     }
-    if (!protectedAccount && user.id !== me.id) {
-      const del = el("button", "danger", "Удалить участника");
-      del.onclick = async () => {
-        if (!confirm(`Удалить ${user.name} со всеми беседами и файлами?`)) return;
-        try {
-          await api(`/api/users/${user.id}`, { method: "DELETE" });
-          card = null;
-          $("#card").replaceChildren(el("p", "muted", "Выберите участника слева."));
-          setLevel("list");
-          loadUsers();
-        } catch (e) { alert(e.message); }
-      };
-      actions.append(del);
-    }
-    if (actions.childElementCount) panel.append(actions);
-    if (protectedAccount) panel.append(el("p", "muted", "Аккаунтом управляет создатель."));
   }
 
   if (cardTab === "memory") {
     const d = stats.disk;
-    const t = el("table", "info");
-    t.append(row(quota ? "Диск" : "Занято всего", diskQuotaText(d.total, quota)),
-      row("Сессии и история", size(d.sessions)), row("Файлы и память модели", size(d.files)));
-    panel.append(t);
-    if (quota) {
-      const bar = el("progress");
-      bar.max = quota;
-      bar.value = freeDisk(d.total, quota);
-      bar.setAttribute("aria-label", "Остаток места на диске");
-      panel.append(bar);
-    }
+    const storageData = stats.storage || {
+      quota,
+      used: d.total,
+      free: freeDisk(d.total, quota),
+      categories: [
+        { key: "sessions", name: "Сессии и история", bytes: d.sessions },
+        { key: "other", name: "Файлы и память модели", bytes: d.files },
+      ].filter((c) => c.bytes > 0),
+    };
+    const box = el("section", "disk-stats");
+    const note = storageData.quota
+      ? `Выделено ${size(storageData.quota)} · Занято ${size(storageData.used)} · Свободно ${size(storageData.free)}.`
+      : `Всего занято ${size(storageData.used)}. Лимит хранилища не ограничен.`;
+    box.append(el("h4", "", "Занятое место по типам данных"), myStorageChart(storageData), el("p", "muted", note));
+    panel.append(box);
     panel.append(numberField("Лимит, МБ (0 — без лимита):", settings.quota_mb, (v) => { settings.quota_mb = v; }),
       el("p", "muted", "При превышении пользователь не сможет загружать новые файлы и увидит предупреждение. Писать сообщения он сможет."),
       numberField("Предлагать сжать беседу, когда сессия больше, МБ (0 — не предлагать):", settings.compact_mb, (v) => { settings.compact_mb = v; }),
@@ -3177,92 +3386,68 @@ function showCard() {
   if (cardTab === "access") {
     panel.append(el("p", "muted", "По умолчанию модель работает в песочнице. Полный доступ можно включить отдельно для каждой сети в опасной зоне."));
     const engines = Object.keys(card.catalog);
-    if (!engines.length) panel.append(el("p", "muted", "На сервере нет подключённых нейросетей."));
-    for (const engine of engines) {
-      const access = settings.access[engine];
-      const box = el("fieldset", "engine");
-      box.dataset.engine = engine;
-      const legend = el("legend");
-      legend.append(engineLabel(engine));
-      box.append(legend);
-      for (const [key, name, about] of ACCESS[engine]) {
-        const option = el("div", "option");
-        const overridden = access.full_access && ["bash", "write", "memory", "network", "all_chats"].includes(key);
-        const disabled = overridden || (engine === "codex" && key === "memory" && !access.write);
-        option.append(checkbox(name, overridden || (!disabled && access[key]), (v) => { access[key] = v; showCard(); }, disabled), el("div", "muted", about));
-        const more = ACCESS_MORE[engine]?.[key];
-        if (more && access[key] && !overridden) {
-          const sub = el("div", "sub");
-          sub.append(...more(access));
-          option.append(sub);
+    if (!engines.length) {
+      panel.append(el("p", "muted", "На сервере нет подключённых нейросетей."));
+    } else {
+      const content = el("div", "user-access-panel");
+      content.id = "user-access-panel";
+      content.setAttribute("role", "tabpanel");
+      const renderAccess = (engine) => {
+        cardAccessEngine = engine;
+        content.setAttribute("aria-labelledby", "user-access-tab-" + engine);
+        const access = settings.access[engine];
+        const box = el("fieldset", "engine");
+        box.dataset.engine = engine;
+        const legend = el("legend");
+        legend.append(engineLabel(engine));
+        box.append(legend);
+        for (const [key, name, about] of ACCESS[engine]) {
+          const option = el("div", "option");
+          const overridden = access.full_access && ["bash", "write", "memory", "network", "all_chats"].includes(key);
+          const disabled = overridden || (engine === "codex" && key === "memory" && !access.write);
+          option.append(checkbox(name, overridden || (!disabled && access[key]), (v) => { access[key] = v; showCard(); }, disabled), el("div", "muted", about));
+          const more = ACCESS_MORE[engine]?.[key];
+          if (more && access[key] && !overridden) {
+            const subBox = el("div", "sub");
+            subBox.append(...more(access));
+            option.append(subBox);
+          }
+          box.append(option);
         }
-        box.append(option);
-      }
-      if (ACCESS_DANGER[engine]) {
-        const danger = el("div", "danger-zone");
-        danger.append(el("h4", "", "Опасная зона"), el("p", "", DANGER_NOTE));
-        if (!me.is_creator) danger.append(el("p", "muted", "Доступом вне песочницы управляет создатель."));
-        for (const [key, name, about, lists] of ACCESS_DANGER[engine]) {
-          danger.append(subOption(access, key, name, about, lists,
-            !me.is_creator || (key !== "full_access" && (!access.bash || access.full_access))));
+        if (ACCESS_DANGER[engine]) {
+          const danger = el("div", "danger-zone");
+          danger.append(el("h4", "", "Опасная зона"), el("p", "", DANGER_NOTE));
+          if (!me.is_creator) danger.append(el("p", "muted", "Доступом вне песочницы управляет создатель."));
+          for (const [key, name, about, lists] of ACCESS_DANGER[engine]) {
+            danger.append(subOption(access, key, name, about, lists,
+              !me.is_creator || (key !== "full_access" && (!access.bash || access.full_access))));
+          }
+          if (!access.bash && !access.full_access) danger.append(el("p", "muted", "Для списка команд вне песочницы нужен «Запуск команд»."));
+          box.append(danger);
         }
-        if (!access.bash && !access.full_access) danger.append(el("p", "muted", "Для списка команд вне песочницы нужен «Запуск команд»."));
-        box.append(danger);
-      }
-      if (access.full_access) box.append(el("p", "muted", "Полный доступ включён. Ограничения отключены; сохранённые настройки снова применятся после его выключения."));
-      else if (ACCESS_NOTE[engine]) box.append(el("p", "muted", ACCESS_NOTE[engine]));
-      panel.append(box);
+        if (access.full_access) box.append(el("p", "muted", "Полный доступ включён. Ограничения отключены; сохранённые настройки снова применятся после его выключения."));
+        else if (ACCESS_NOTE[engine]) box.append(el("p", "muted", ACCESS_NOTE[engine]));
+        content.replaceChildren(box);
+      };
+      const tabs = engineTabBar(engines, cardAccessEngine, "user-access-tab-", content.id, renderAccess);
+      panel.append(tabs, content);
     }
   }
 
-  if (cardTab === "engines") {
-    panel.append(el("p", "muted", "Лимит — доля общего окна подписки на этого пользователя: двое по 50% вместе могут потратить всё. 100% — без лимита. Уровень «авто» доступен, только если отмечены все уровни модели."));
-    const engines = Object.entries(card.catalog);
-    if (!engines.length) panel.append(el("p", "muted", "На сервере нет подключённых нейросетей."));
-    for (const [engine, list] of engines) {
-      const conf = settings.engines[engine];
-      const box = el("fieldset", "engine");
-      const legend = el("legend");
-      box.dataset.engine = engine;
-      legend.append(checkbox(engineLabel(engine), conf.on, (v) => { conf.on = v; showCard(); }));
-      box.append(legend);
-      const limits = el("div", "limits");
-      limits.append(numberField("Лимит 5 часов, %:", conf.limit_5h, (v) => { conf.limit_5h = v; }, !conf.on, 100),
-        numberField("Неделя, %:", conf.limit_week, (v) => { conf.limit_week = v; }, !conf.on, 100));
-      box.append(limits);
-      for (const m of list) {
-        const rule = conf.models[m.slug];
-        const model = el("div", "model");
-        const head = checkbox(m.name, rule.on, (v) => { rule.on = v; showCard(); }, !conf.on);
-        head.title = m.about;
-        model.append(head);
-        const efforts = el("div", "efforts");
-        for (const level of m.efforts) {
-          efforts.append(checkbox(level, rule.efforts.includes(level), (v) => {
-            rule.efforts = v ? [...rule.efforts, level] : rule.efforts.filter((x) => x !== level);
-          }, !conf.on || !rule.on));
-        }
-        model.append(efforts);
-        box.append(model);
-      }
-      panel.append(box);
-    }
-  }
+  const save = el("button", "primary", "Сохранить");
+  save.type = "button";
+  save.onclick = async () => {
+    try {
+      card.settings = await api(`/api/users/${user.id}/settings`, { method: "PUT", json: settings });
+      await openCard(user.id, true);
+      if (user.id === me.id) { models = await api("/api/models"); if (current) showHeader(); refreshMe(false); }
+    } catch (e) { alert(e.message); }
+  };
+  const actions = el("div", "actions save");
+  actions.append(save);
+  panel.append(actions);
 
-  if (cardTab !== "info") {
-    const save = el("button", "primary", "Сохранить");
-    save.onclick = async () => {
-      try {
-        card.settings = await api(`/api/users/${user.id}/settings`, { method: "PUT", json: settings });
-        await openCard(user.id, true);
-        if (user.id === me.id) { models = await api("/api/models"); if (current) showHeader(); refreshMe(false); }
-      } catch (e) { alert(e.message); }
-    };
-    const actions = el("div", "actions save");
-    actions.append(save);
-    panel.append(actions);
-  }
-  $("#card").replaceChildren(tabs, panel);
+  $("#users-card").replaceChildren(overview, panel);
   panel.scrollTop = top;
   changed();
 }
@@ -3272,21 +3457,593 @@ $("#user-new").onclick = () => {
   document.querySelectorAll("#users-list button").forEach((b) => b.classList.remove("active"));
   const form = el("form", "new-user");
   form.innerHTML = `<h3>Новый участник</h3>
-    <input name="name" placeholder="Имя" required>
+    <input name="name" placeholder="Логин (для входа)" maxlength="64" autocomplete="off" required>
+    <input name="nickname" placeholder="Никнейм (по умолчанию — как логин)" maxlength="80" autocomplete="off">
     <input name="password" type="password" placeholder="Пароль" autocomplete="new-password" required>
     <label class="check"><input name="admin" type="checkbox"> администратор</label>
     <button class="primary">Создать</button>`;
   form.onsubmit = async (e) => {
     e.preventDefault();
     const f = new FormData(form);
+    const nick = String(f.get("nickname") || "").trim();
     try {
-      const { id } = await api("/api/users", { method: "POST", json: { name: f.get("name"), password: f.get("password"), admin: f.get("admin") === "on" } });
+      const { id } = await api("/api/users", {
+        method: "POST",
+        json: { name: f.get("name"), nickname: nick || null, password: f.get("password"), admin: f.get("admin") === "on" },
+      });
       loadUsers(id);
     } catch (err) { alert(err.message); }
   };
-  $("#card").replaceChildren(form);
-  setLevel("section");
+  $("#users-card").replaceChildren(form);
+  setUsersLevel("section");
 };
+
+const MAX_AVATAR_BYTES = 10 * 1024 * 1024;
+let profileEditorState = null;
+
+function revokeProfilePreview() {
+  if (profileEditorState?.previewUrl) {
+    URL.revokeObjectURL(profileEditorState.previewUrl);
+    profileEditorState.previewUrl = "";
+  }
+}
+
+function showProfileError(text) {
+  const err = $("#profile-error");
+  if (!err) return;
+  err.textContent = text || "";
+  err.hidden = !text;
+}
+
+function syncUpdatedProfile(updated) {
+  if (me && updated.id === me.id) {
+    me = { ...me, ...updated };
+    showMe();
+    syncAccountSection();
+  }
+  if (card?.user?.id === updated.id) {
+    card.user = { ...card.user, ...updated };
+    showCard();
+  }
+  if (me?.is_admin && $("#users-dialog")?.open) {
+    loadUsers().catch(() => {});
+  }
+}
+
+function openProfileEditor(target = me) {
+  const dialog = $("#profile-editor");
+  if (!dialog || !target) return;
+  revokeProfilePreview();
+  profileEditorState = { user: { ...target }, file: null, clearAvatar: false, previewUrl: "" };
+  $("#profile-editor-title").textContent = target.id === me?.id ? "Ваш профиль" : "Профиль участника";
+  $("#profile-nickname").value = displayName(target);
+  $("#profile-login").value = loginOf(target);
+  $("#profile-avatar-input").value = "";
+  fillAvatar($("#profile-avatar-preview"), target);
+  $("#profile-avatar-clear").hidden = !target.avatar_url;
+  $("#profile-save").disabled = false;
+  showProfileError("");
+  if (!dialog.open) dialog.showModal();
+}
+
+$("#profile-editor")?.addEventListener("close", () => {
+  revokeProfilePreview();
+  profileEditorState = null;
+});
+
+if ($("#profile-cancel")) $("#profile-cancel").onclick = () => $("#profile-editor").close();
+if ($("#profile-avatar-pick")) $("#profile-avatar-pick").onclick = () => $("#profile-avatar-input").click();
+
+if ($("#profile-avatar-input")) $("#profile-avatar-input").onchange = (e) => {
+  const file = e.target.files?.[0];
+  e.target.value = "";
+  if (!file || !profileEditorState) return;
+  if (file.size > MAX_AVATAR_BYTES) {
+    showProfileError("Изображение должно быть не больше 10 МБ");
+    return;
+  }
+  showProfileError("");
+  revokeProfilePreview();
+  const previewUrl = URL.createObjectURL(file);
+  profileEditorState.file = file;
+  profileEditorState.clearAvatar = false;
+  profileEditorState.previewUrl = previewUrl;
+  fillAvatar($("#profile-avatar-preview"), { avatar_url: previewUrl });
+  $("#profile-avatar-clear").hidden = false;
+};
+
+if ($("#profile-avatar-clear")) $("#profile-avatar-clear").onclick = () => {
+  if (!profileEditorState) return;
+  revokeProfilePreview();
+  profileEditorState.file = null;
+  profileEditorState.clearAvatar = !!profileEditorState.user.avatar_url;
+  fillAvatar($("#profile-avatar-preview"), { avatar_url: "" });
+  $("#profile-avatar-clear").hidden = true;
+  showProfileError("");
+};
+
+if ($("#profile-form")) $("#profile-form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!profileEditorState) return;
+  const state = profileEditorState;
+  const uid = state.user.id;
+  const nickname = $("#profile-nickname").value.trim();
+  const login = $("#profile-login").value.trim();
+  if (!nickname) return showProfileError("Никнейм не может быть пустым");
+  if (!login) return showProfileError("Логин не может быть пустым");
+  const saveBtn = $("#profile-save");
+  saveBtn.disabled = true;
+  showProfileError("");
+  try {
+    let updated = state.user;
+    if (nickname !== displayName(state.user) || login !== loginOf(state.user)) {
+      updated = await api(`/api/users/${uid}/profile`, { method: "PATCH", json: { login, nickname } });
+      state.user = updated;
+      syncUpdatedProfile(updated);
+    }
+    if (state.file) {
+      const body = new FormData();
+      body.append("file", state.file, state.file.name);
+      updated = await api(`/api/users/${uid}/avatar`, { method: "PUT", body });
+      state.user = updated;
+      state.file = null;
+      syncUpdatedProfile(updated);
+    } else if (state.clearAvatar) {
+      updated = await api(`/api/users/${uid}/avatar`, { method: "DELETE" });
+      state.user = updated;
+      state.clearAvatar = false;
+      syncUpdatedProfile(updated);
+    }
+    $("#profile-editor").close();
+  } catch (err) {
+    showProfileError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+  }
+};
+
+if ($("#account-avatar-open")) $("#account-avatar-open").onclick = () => openProfileEditor(me);
+
+let passwordEditorTarget = null;
+
+function showPasswordError(text) {
+  const err = $("#password-error");
+  if (!err) return;
+  err.textContent = text || "";
+  err.hidden = !text;
+}
+
+function openPasswordEditor(target = me) {
+  const dialog = $("#password-editor");
+  if (!dialog || !target) return;
+  passwordEditorTarget = target;
+  const self = target.id === me?.id;
+  const label = displayName(target) === loginOf(target) ? displayName(target) : `${displayName(target)} (@${loginOf(target)})`;
+  $("#password-editor-title").textContent = self ? "Смена пароля" : `Смена пароля · ${label}`;
+  $("#password-current-field").hidden = !self;
+  const currentInput = $("#password-current");
+  currentInput.required = self;
+  currentInput.value = "";
+  $("#password-new").value = "";
+  $("#password-confirm").value = "";
+  $("#password-save").disabled = false;
+  showPasswordError("");
+  if (!dialog.open) dialog.showModal();
+}
+
+$("#password-editor")?.addEventListener("close", () => {
+  passwordEditorTarget = null;
+  if ($("#password-current")) $("#password-current").value = "";
+  if ($("#password-new")) $("#password-new").value = "";
+  if ($("#password-confirm")) $("#password-confirm").value = "";
+});
+
+if ($("#password-cancel")) $("#password-cancel").onclick = () => $("#password-editor").close();
+
+if ($("#password-form")) $("#password-form").onsubmit = async (e) => {
+  e.preventDefault();
+  if (!passwordEditorTarget) return;
+  const target = passwordEditorTarget;
+  const self = target.id === me?.id;
+  const currentPassword = $("#password-current").value;
+  const nextPassword = $("#password-new").value;
+  const confirmPassword = $("#password-confirm").value;
+  if (self && !currentPassword) return showPasswordError("Введите старый пароль");
+  if (!nextPassword) return showPasswordError("Введите новый пароль");
+  if (nextPassword !== confirmPassword) return showPasswordError("Новые пароли не совпадают");
+  const saveBtn = $("#password-save");
+  saveBtn.disabled = true;
+  showPasswordError("");
+  try {
+    const payload = self ? { current_password: currentPassword, password: nextPassword } : { password: nextPassword };
+    await api(`/api/users/${target.id}/password`, { method: "POST", json: payload });
+    $("#password-editor").close();
+    if (self) {
+      alert("Пароль изменён, войдите заново");
+      location.reload();
+    } else {
+      alert("Пароль изменён");
+    }
+  } catch (err) {
+    showPasswordError(err.message);
+  } finally {
+    saveBtn.disabled = false;
+  }
+};
+
+function setSideNavActive(activeId) {
+  document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button")
+    .forEach((b) => b.classList.toggle("active", b.id === activeId));
+}
+
+async function ensureMyPrefs() {
+  if (!me.prefs) me.prefs = await api("/api/me/prefs");
+  return me.prefs;
+}
+
+const STORAGE_COLORS = {
+  sessions: "hsl(244 65% 58%)",
+  images: "hsl(168 62% 42%)",
+  documents: "hsl(204 72% 50%)",
+  media: "hsl(288 55% 56%)",
+  voice: "hsl(28 80% 54%)",
+  other: "hsl(342 64% 56%)",
+  cache: "var(--disk-other)",
+};
+
+function myLimitChart(title, period) {
+  const section = el("section", "limit-window");
+  section.append(el("h5", "", title));
+  if (!period || !period.active || (period.resets_at && period.resets_at * 1000 <= Date.now())) {
+    section.append(el("p", "muted", "Нет данных за текущий период."));
+    return section;
+  }
+  const limit = period.limit ?? 100;
+  const rawLeft = period.left ?? Math.max(0, Math.min(limit - (period.used ?? 0), 100 - (period.subscription ?? 0)));
+  const available = limit > 0 ? Math.max(0, Math.min(100, Math.round((rawLeft / limit) * 10000) / 100)) : 0;
+  const used = limit > 0 ? Math.max(0, Math.min(100, Math.round((100 - available) * 100) / 100)) : 0;
+  const parts = [
+    { name: "Использовано", value: used, sector: used, color: userColor(me.id) },
+    { name: "Доступно", value: available, sector: limit > 0 ? available : 100, color: "var(--disk-free)" },
+  ];
+  section.append(statsChart(parts, 100, available, percent));
+  const details = [];
+  if (period.resets_at) details.push(`Сброс ${when(period.resets_at)}`);
+  if (period.seen) details.push(`Данные на ${when(period.seen)}`);
+  if (details.length) section.append(el("p", "muted", details.join(" · ")));
+  return section;
+}
+
+function myLimitTabs(data) {
+  const engines = Object.keys(data);
+  if (!engines.length) return el("p", "muted", "Нет доступных нейросетей.");
+  const tabs = el("div", "limit-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Лимиты сетей");
+  const panel = el("div");
+  panel.id = "my-limit-panel";
+  panel.setAttribute("role", "tabpanel");
+  panel.tabIndex = 0;
+  function select(engine) {
+    for (const tab of tabs.children) {
+      const active = tab.dataset.engine === engine;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    panel.setAttribute("aria-labelledby", "my-limit-tab-" + engine);
+    const info = data[engine];
+    panel.replaceChildren(
+      myLimitChart("Лимит на 5 часов", info.five_hour),
+      myLimitChart("Недельный лимит", info.seven_day),
+    );
+  }
+  engines.forEach((engine, i) => {
+    const button = el("button");
+    button.type = "button";
+    button.id = "my-limit-tab-" + engine;
+    button.dataset.engine = engine;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", panel.id);
+    button.append(engineLabel(engine));
+    button.onclick = () => select(engine);
+    button.onkeydown = (event) => {
+      const n = engines.length;
+      const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(engines[next]);
+      tabs.children[next].focus();
+    };
+    tabs.append(button);
+  });
+  select(engines[0]);
+  const group = el("div");
+  group.append(tabs, panel);
+  return group;
+}
+
+function myStorageChart(data) {
+  const parts = data.categories.map((c) => ({
+    name: c.name,
+    value: c.bytes,
+    color: STORAGE_COLORS[c.key] || "var(--disk-other)",
+  }));
+  const total = data.quota ? Math.max(data.quota, data.used) : Math.max(data.used, 1);
+  if (data.quota) {
+    parts.push({ name: "Свободно", value: data.free, color: "var(--disk-free)" });
+  }
+  const chart = statsChart(parts, total, data.quota ? data.free : data.used, size);
+  if (!data.quota) {
+    const label = chart.children[0]?.children[0]?.children[1];
+    if (label) label.textContent = "занято";
+  }
+  return chart;
+}
+
+async function openMyGeneral() {
+  card = null;
+  setSideNavActive("my-general-open");
+  const panel = el("section", "panel");
+  const box = el("section", "disk-stats prefs-section");
+  const status = el("p", "muted prefs-status");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  panel.append(el("h3", "", "Общие"), box);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  box.replaceChildren(el("div", "disk-loading", "Загружаем настройки…"));
+  let prefs, catalog;
+  try {
+    [prefs, catalog] = await Promise.all([
+      api("/api/me/prefs"),
+      models ? Promise.resolve(models) : api("/api/models"),
+    ]);
+    me.prefs = prefs;
+    models = catalog;
+  } catch (err) {
+    box.replaceChildren(el("p", "error", err.message || "Не удалось загрузить настройки."));
+    return;
+  }
+  const engines = Object.keys(catalog);
+  if (!engines.length) {
+    box.replaceChildren(el("p", "muted", "Нет доступных нейросетей."));
+    return;
+  }
+  const tabs = el("div", "limit-tabs");
+  tabs.setAttribute("role", "tablist");
+  tabs.setAttribute("aria-label", "Нейросети");
+  const content = el("div", "prefs-section");
+  content.id = "my-general-panel";
+  content.setAttribute("role", "tabpanel");
+
+  async function persist() {
+    status.className = "muted prefs-status";
+    status.textContent = "Сохраняем…";
+    try {
+      me.prefs = await api("/api/me/prefs", { method: "PUT", json: me.prefs });
+      status.textContent = "Сохранено";
+    } catch (err) {
+      status.className = "error prefs-status";
+      status.textContent = err.message;
+    }
+  }
+
+  function renderEngine(engine) {
+    for (const tab of tabs.children) {
+      const active = tab.dataset.engine === engine;
+      tab.setAttribute("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    content.setAttribute("aria-labelledby", "my-general-tab-" + engine);
+    const list = catalog[engine] || [];
+    const pref = me.prefs.defaults[engine] ||= { model: "", effort: "" };
+    if (pref.model && !list.some((m) => m.slug === pref.model)) pref.model = "";
+
+    const modelWrap = el("label", "prefs-field");
+    modelWrap.append(el("span", "", "Модель по умолчанию"));
+    const modelSelect = el("select");
+    const defOpt = el("option", "", "По умолчанию сервиса");
+    defOpt.value = "";
+    modelSelect.append(defOpt, ...list.map((m) => {
+      const o = el("option", "", m.name);
+      o.value = m.slug;
+      return o;
+    }));
+    modelSelect.value = pref.model;
+    const about = el("small", "muted", "");
+    modelWrap.append(modelSelect, about);
+
+    const effortWrap = el("label", "prefs-field");
+    effortWrap.append(el("span", "", "Уровень рассуждения по умолчанию"));
+    const effortSelect = el("select");
+    effortWrap.append(effortSelect);
+
+    function syncEffort() {
+      const chosen = list.find((m) => m.slug === pref.model) || list[0];
+      about.textContent = pref.model && chosen?.about
+        ? chosen.about
+        : "Используется модель по умолчанию, заданная администратором.";
+      const levels = chosen?.efforts || [];
+      effortWrap.hidden = !levels.length;
+      if (!levels.length) {
+        pref.effort = "";
+        return;
+      }
+      const autoOpt = el("option", "", "Авто");
+      autoOpt.value = "";
+      effortSelect.replaceChildren(...(chosen.auto ? [autoOpt] : []), ...levels.map((l) => {
+        const o = el("option", "", l);
+        o.value = l;
+        return o;
+      }));
+      if (pref.effort && !levels.includes(pref.effort)) pref.effort = "";
+      if (!chosen.auto && !pref.effort) pref.effort = levels[0];
+      effortSelect.value = pref.effort;
+    }
+
+    modelSelect.onchange = () => {
+      pref.model = modelSelect.value;
+      syncEffort();
+      persist();
+    };
+    effortSelect.onchange = () => {
+      pref.effort = effortSelect.value;
+      persist();
+    };
+    syncEffort();
+    content.replaceChildren(modelWrap, effortWrap, status);
+  }
+
+  engines.forEach((engine, i) => {
+    const button = el("button");
+    button.type = "button";
+    button.id = "my-general-tab-" + engine;
+    button.dataset.engine = engine;
+    button.setAttribute("role", "tab");
+    button.setAttribute("aria-controls", content.id);
+    button.append(engineLabel(engine));
+    button.onclick = () => renderEngine(engine);
+    button.onkeydown = (event) => {
+      const n = engines.length;
+      const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      renderEngine(engines[next]);
+      tabs.children[next].focus();
+    };
+    tabs.append(button);
+  });
+  renderEngine(engines[0]);
+  box.replaceChildren(
+    el("h4", "", "Модели для новых чатов"),
+    el("p", "muted", "Выберите модель и уровень рассуждения, с которыми будут создаваться ваши новые беседы."),
+    tabs,
+    content,
+  );
+}
+
+async function openMyNotifications() {
+  card = null;
+  setSideNavActive("my-notifications-open");
+  const panel = el("section", "panel");
+  const mainBox = el("section", "disk-stats prefs-section");
+  const deviceBox = el("section", "disk-stats prefs-section");
+  const status = el("p", "muted prefs-status");
+  status.setAttribute("role", "status");
+  status.setAttribute("aria-live", "polite");
+  panel.append(el("h3", "", "Уведомления"), mainBox, deviceBox);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  mainBox.replaceChildren(el("div", "disk-loading", "Загружаем настройки…"));
+  const pushHolder = el("div");
+  deviceBox.append(el("h4", "", "Уведомления в браузере"), pushHolder);
+  showPush(pushHolder);
+
+  try {
+    me.prefs = await api("/api/me/prefs");
+  } catch (err) {
+    mainBox.replaceChildren(el("p", "error", err.message || "Не удалось загрузить настройки."));
+    return;
+  }
+
+  async function persist() {
+    status.className = "muted prefs-status";
+    status.textContent = "Сохраняем…";
+    try {
+      me.prefs = await api("/api/me/prefs", { method: "PUT", json: me.prefs });
+      status.textContent = "Сохранено";
+    } catch (err) {
+      status.className = "error prefs-status";
+      status.textContent = err.message;
+    }
+  }
+
+  const notif = me.prefs.notifications;
+  const kinds = el("div", "notif-kinds");
+  const makeCheck = (title, about, key) => {
+    const option = el("div", "option");
+    const label = el("label", "check");
+    const input = el("input");
+    input.type = "checkbox";
+    input.checked = !!notif[key];
+    input.onchange = () => {
+      notif[key] = input.checked;
+      if (key === "enabled") kinds.hidden = !notif.enabled;
+      persist();
+    };
+    label.append(input, title);
+    option.append(label);
+    if (about) option.append(el("div", "muted", about));
+    return option;
+  };
+
+  kinds.append(
+    el("p", "muted", "Какие уведомления отправлять (в браузер и Telegram):"),
+    makeCheck("Готовые ответы ИИ", "Когда модель закончила ответ, а вкладка закрыта или свёрнута.", "reply_ready"),
+    makeCheck("Ошибки и исчерпание лимита", "Если ответ прервался из-за ошибки или закончился лимит сети.", "errors"),
+    makeCheck("Предупреждения о хранилище", "Когда закончилось выделенное место в хранилище.", "limits"),
+  );
+  kinds.hidden = !notif.enabled;
+
+  mainBox.replaceChildren(
+    el("h4", "", "Настройки уведомлений"),
+    makeCheck("Включить уведомления", "Общий переключатель уведомлений для вашего аккаунта.", "enabled"),
+    kinds,
+    status,
+  );
+}
+
+function openMyLimits() {
+  card = null;
+  setSideNavActive("my-limits-open");
+  const panel = el("section", "panel");
+  const section = el("section", "disk-stats");
+  const content = el("div");
+  section.append(el("h4", "", "Ваши лимиты ИИ"), content);
+  panel.append(el("h3", "", "Использование и лимиты"), section);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  return loadStats(content, "/api/me/limits", myLimitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");
+}
+
+function openMyStorage() {
+  card = null;
+  setSideNavActive("my-storage-open");
+  const panel = el("section", "panel");
+  const section = el("section", "disk-stats");
+  const content = el("div");
+  section.append(el("h4", "", "Занятое место по типам данных"), content);
+  panel.append(el("h3", "", "Хранилище"), section);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  return loadStats(content, "/api/me/storage", (data) => {
+    const group = el("div");
+    const note = data.quota
+      ? `Выделено ${size(data.quota)} · Занято ${size(data.used)} · Свободно ${size(data.free)}.`
+      : `Всего занято ${size(data.used)}. Лимит хранилища не ограничен.`;
+    group.append(myStorageChart(data), el("p", "muted", note));
+    return group;
+  }, "Считаем занятое место…", "Не удалось получить данные о хранилище.");
+}
+
+function openMyTelegram() {
+  card = null;
+  setSideNavActive("my-telegram-open");
+  const panel = el("section", "panel");
+  const section = el("section", "disk-stats");
+  const body = el("div", "tg-panel");
+  section.append(el("h4", "", "Подключение Telegram"), body);
+  panel.append(el("h3", "", "Телеграмм"), section);
+  $("#card").replaceChildren(panel);
+  setLevel("section");
+  showTg(body);
+}
+
+if ($("#my-general-open")) $("#my-general-open").onclick = openMyGeneral;
+if ($("#my-notifications-open")) $("#my-notifications-open").onclick = openMyNotifications;
+if ($("#my-limits-open")) $("#my-limits-open").onclick = openMyLimits;
+if ($("#my-storage-open")) $("#my-storage-open").onclick = openMyStorage;
+if ($("#my-telegram-open")) $("#my-telegram-open").onclick = openMyTelegram;
 
 const ENGINE_STATUS = {
   available: "Доступна",
@@ -3569,6 +4326,148 @@ function engineSettings(items) {
   return section;
 }
 
+const AUTOUPDATE_DAYS = [
+  ["mon", "Пн"],
+  ["tue", "Вт"],
+  ["wed", "Ср"],
+  ["thu", "Чт"],
+  ["fri", "Пт"],
+  ["sat", "Сб"],
+  ["sun", "Вс"],
+];
+
+function formatAutoUpdate(conf) {
+  if (!conf?.enabled || !conf.days?.length || !conf.hours?.length) return "";
+  const dayLabels = AUTOUPDATE_DAYS.filter(([k]) => conf.days.includes(k)).map(([, label]) => label);
+  const hourLabels = [...conf.hours].sort((a, b) => a - b).map((h) => `${String(h).padStart(2, "0")}:00`);
+  return `${dayLabels.join(", ")} · ${hourLabels.join(", ")}`;
+}
+
+let autoUpdateState = null;
+
+function openAutoUpdateDialog(currentConf, onSaved, onCancel) {
+  const dialog = $("#autoupdate-dialog");
+  if (!dialog) return;
+  const days = new Set(currentConf?.days || []);
+  const hours = new Set((currentConf?.hours || []).map(Number));
+  autoUpdateState = { days, hours, saved: false, onSaved, onCancel };
+
+  const errEl = $("#autoupdate-error");
+  const saveBtn = $("#autoupdate-save");
+  const sync = () => {
+    const valid = days.size > 0 && hours.size > 0;
+    if (saveBtn) saveBtn.disabled = !valid;
+    if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
+  };
+
+  const daysBox = $("#autoupdate-days");
+  daysBox.replaceChildren(...AUTOUPDATE_DAYS.map(([key, label]) => {
+    const b = el("button", "autoupdate-chip" + (days.has(key) ? " on" : ""), label);
+    b.type = "button";
+    b.dataset.day = key;
+    b.setAttribute("aria-pressed", String(days.has(key)));
+    b.onclick = () => {
+      if (days.has(key)) days.delete(key); else days.add(key);
+      b.classList.toggle("on", days.has(key));
+      b.setAttribute("aria-pressed", String(days.has(key)));
+      sync();
+    };
+    return b;
+  }));
+
+  const hoursBox = $("#autoupdate-hours");
+  hoursBox.replaceChildren(...Array.from({ length: 24 }, (_, h) => {
+    const b = el("button", "autoupdate-chip" + (hours.has(h) ? " on" : ""), `${String(h).padStart(2, "0")}:00`);
+    b.type = "button";
+    b.dataset.hour = String(h);
+    b.setAttribute("aria-pressed", String(hours.has(h)));
+    b.onclick = () => {
+      if (hours.has(h)) hours.delete(h); else hours.add(h);
+      b.classList.toggle("on", hours.has(h));
+      b.setAttribute("aria-pressed", String(hours.has(h)));
+      sync();
+    };
+    return b;
+  }));
+
+  sync();
+  if (!dialog.open) dialog.showModal();
+}
+
+$("#autoupdate-dialog")?.addEventListener?.("close", () => {
+  const st = autoUpdateState;
+  autoUpdateState = null;
+  if (st && !st.saved) st.onCancel?.();
+});
+
+if ($("#autoupdate-cancel")) $("#autoupdate-cancel").onclick = () => $("#autoupdate-dialog")?.close();
+
+if ($("#autoupdate-form")) $("#autoupdate-form").onsubmit = async (e) => {
+  e.preventDefault();
+  const st = autoUpdateState;
+  if (!st) return;
+  const errEl = $("#autoupdate-error");
+  const saveBtn = $("#autoupdate-save");
+  const days = AUTOUPDATE_DAYS.map(([k]) => k).filter((k) => st.days.has(k));
+  const hours = [...st.hours].sort((a, b) => a - b);
+  if (!days.length || !hours.length) {
+    if (errEl) { errEl.textContent = "Выберите хотя бы один день недели и один час"; errEl.hidden = false; }
+    return;
+  }
+  if (saveBtn) saveBtn.disabled = true;
+  if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
+  try {
+    await api("/api/settings", { method: "PUT", json: { auto_update: { enabled: true, days, hours } } });
+    st.saved = true;
+    $("#autoupdate-dialog")?.close();
+    st.onSaved?.();
+  } catch (err) {
+    if (errEl) { errEl.textContent = err.message || "Не удалось сохранить автообновление"; errEl.hidden = false; }
+    if (saveBtn) saveBtn.disabled = false;
+  }
+};
+
+function autoUpdateSection(param) {
+  const conf = param.value || { enabled: false, days: [], hours: [] };
+  const section = el("section", "autoupdate-section");
+  const head = el("div", "autoupdate-head");
+  const label = el("label", "check autoupdate-check");
+  const input = el("input");
+  input.type = "checkbox";
+  input.id = "autoupdate-toggle";
+  input.checked = !!conf.enabled;
+  label.append(input, param.title || "Автообновление");
+  head.append(label);
+  if (conf.enabled) {
+    const edit = el("button", "", "Изменить расписание");
+    edit.type = "button";
+    edit.onclick = () => openAutoUpdateDialog(conf, () => openGeneral(), null);
+    head.append(edit);
+  }
+  input.onchange = async () => {
+    if (input.checked) {
+      openAutoUpdateDialog(conf, () => openGeneral(), () => { input.checked = !!conf.enabled; });
+      return;
+    }
+    input.disabled = true;
+    try {
+      await api("/api/settings", {
+        method: "PUT",
+        json: { auto_update: { enabled: false, days: conf.days || [], hours: conf.hours || [] } },
+      });
+      await openGeneral();
+    } catch (err) {
+      input.checked = true;
+      input.disabled = false;
+      alert(err.message);
+    }
+  };
+  section.append(head);
+  const schedule = formatAutoUpdate(conf);
+  section.append(el("small", "muted", schedule ? `Расписание: ${schedule}` : (param.about || "")));
+  return section;
+}
+
 // Общие настройки сервиса (data/settings.json). Форма строится по списку с сервера:
 // сколько параметров и как они называются — не важно.
 async function openGeneral() {
@@ -3577,11 +4476,14 @@ async function openGeneral() {
   catch (e) { alert(e.message); return; }
   startEngineChecks(engineStates);
   card = null;
-  document.querySelectorAll("#users-list button").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "general-open"));
   const form = el("form", "general-settings");
+  const autoParam = list.find((p) => p.type === "auto_update");
   form.append(el("h3", "", "Общие настройки"),
     el("p", "muted", "Хранятся в data/settings.json и применяются сразу, без перезапуска. "
-      + ".env задаёт только значения при первом запуске."), engineSettings(engineStates));
+      + ".env задаёт только значения при первом запуске."));
+  if (autoParam) form.append(autoUpdateSection(autoParam));
+  form.append(engineSettings(engineStates));
   const changed = {};
   const rows = [];  // [строка, параметр] — для показа по условию shown_if
   const valueOf = (name) => changed[name] ?? list.find((x) => x.name === name)?.value;
@@ -3592,6 +4494,7 @@ async function openGeneral() {
   bar.append(el("button", "primary", "Сохранить"));
   bar.hidden = true;
   for (const p of list) {
+    if (p.type === "auto_update") continue;
     const row = el("label", "setting");
     row.title = p.name;  // техническое имя — в подсказке, на экране русское название
     let input;
@@ -3668,7 +4571,7 @@ let siteSkillsOpenGeneration = 0;
 async function openSiteSkills() {
   const generation = ++siteSkillsOpenGeneration;
   card = null;
-  document.querySelectorAll("#users-list button").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "skills-open"));
   const form = el("form", "site-skills");
   const intro = el("p", "muted", "Общие инструкции, скрипты и шаблоны для всех нейросетей сайта.");
   const list = el("div", "site-skills-list");
@@ -3889,67 +4792,91 @@ async function loadStats(box, path, render, message, error) {
 $("#stats-open").onclick = async () => {
   if (!me.is_admin) return;
   card = null;
-  document.querySelectorAll("#users-list button").forEach((b) => b.classList.remove("active"));
+  document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "stats-open"));
   const panel = el("section", "panel");
-  const status = el("p", "muted", "Загрузка…");
-  const storage = el("section", "disk-stats");
-  const content = el("div");
-  storage.append(el("h4", "", "Память сервера"), content);
   const limits = el("section", "disk-stats");
   const tabs = el("div");
   limits.append(el("h4", "", "Лимиты подписок"), tabs);
-  panel.append(el("h3", "", "Статистика"), storage, limits, status);
+  const storage = el("section", "disk-stats");
+  const content = el("div");
+  storage.append(el("h4", "", "Хранилище"), content);
+  panel.append(el("h3", "", "Статистика"), limits, storage);
   $("#card").replaceChildren(panel);
   setLevel("section");
+  loadStats(tabs, "/api/stats/limits", limitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");
   loadStats(content, "/api/stats/disk", (data) => {
     const group = el("div");
     group.append(diskChart(data),
       el("p", "muted", "Объём диска — " + size(data.total) + ". Резерв диска учтён в разделе «Система и прочее»."));
     return group;
   }, "Считаем занятое место…", "Не удалось получить данные о диске.");
-  loadStats(tabs, "/api/stats/limits", limitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");
-  try {
-    const users = await api("/api/users");
-    const creators = users.filter((u) => u.is_creator).length;
-    const admins = users.filter((u) => u.is_admin && !u.is_creator).length;
-    const table = el("table", "info");
-    table.append(row("Всего аккаунтов", String(users.length)),
-      row("Создатели", String(creators)), row("Администраторы", String(admins)),
-      row("Участники", String(users.length - creators - admins)));
-    status.replaceWith(table);
-  } catch (err) {
-    status.className = "error";
-    status.textContent = err.message;
-  }
 };
 
+let usersDialogGen = 0;
+async function openUsersDialog() {
+  if (!me.is_admin) return;
+  const generation = ++usersDialogGen;
+  card = null;
+  $("#users-card").replaceChildren(el("p", "muted", "Выберите участника слева."));
+  setUsersLevel("list");
+  const dialog = $("#users-dialog");
+  if (!dialog.open) dialog.showModal();
+  const live = () => generation === usersDialogGen && dialog.open;
+  $("#users-list").replaceChildren(el("li", "muted", "Загрузка участников…"));
+  try {
+    await loadUsers(undefined, live);
+  } catch (err) {
+    if (!live()) return;
+    const message = el("li", "error", "Не удалось загрузить участников. ");
+    const retry = el("button", "link", "Повторить");
+    retry.type = "button";
+    retry.onclick = () => openUsersDialog();
+    message.append(retry);
+    $("#users-list").replaceChildren(message);
+    console.error("User list failed", err);
+  }
+}
+if ($("#people-open")) $("#people-open").onclick = openUsersDialog;
+$("#users-dialog")?.addEventListener?.("close", () => { usersDialogGen++; card = null; });
+
 let settingsOpenGen = 0;
+function syncAccountSection() {
+  const nick = me.nickname || me.name || "";
+  const login = me.login || me.name || "";
+  $("#account-name").textContent = nick;
+  const loginEl = $("#account-login");
+  loginEl.textContent = login ? "@" + login : "";
+  loginEl.hidden = !login;
+  const role = me.is_creator ? "Создатель" : me.is_admin ? "Администратор" : "";
+  const roleEl = $("#account-role");
+  roleEl.textContent = role ? "· " + role : "";
+  roleEl.hidden = !role;
+  const av = $("#account-avatar");
+  const setEmpty = () => {
+    av.dataset.empty = "true";
+    av.replaceChildren();
+    av.innerHTML = '<svg aria-hidden="true"><use href="#i-user"/></svg>';
+  };
+  if (me.avatar_url) {
+    delete av.dataset.empty;
+    const img = el("img");
+    img.src = me.avatar_url;
+    img.alt = "";
+    img.onerror = setEmpty;
+    av.replaceChildren(img);
+  } else {
+    setEmpty();
+  }
+}
 $("#settings-open").onclick = async () => {
-  const generation = ++settingsOpenGen;
+  ++settingsOpenGen;
   pauseVoice();
   side(false);
-  $("#account-name").textContent = me.name;
-  $("#account-role").textContent = me.is_creator ? "Создатель" : me.is_admin ? "Администратор" : "Участник";
+  syncAccountSection();
   setLevel("list");
   const dialog = $("#settings");
   if (!dialog.open) dialog.showModal();
   showPush();
-  if (me.is_admin) {
-    const live = () => generation === settingsOpenGen && dialog.open;
-    $("#users-list").replaceChildren(el("li", "muted", "Загрузка участников…"));
-    try {
-      await loadUsers(undefined, live);
-    } catch (err) {
-      if (!live()) return;
-      const message = el("li", "error", "Не удалось загрузить участников. ");
-      const retry = el("button", "link", "Повторить");
-      retry.type = "button";
-      retry.onclick = () => $("#settings-open").onclick();
-      message.append(retry);
-      $("#users-list").replaceChildren(message);
-      console.error("User list failed", err);
-    }
-  }
 };
 $("#settings").addEventListener("close", () => { settingsOpenGen++; });
 

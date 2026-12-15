@@ -74,28 +74,41 @@ def default_effort(avail, engine, model):
     return "" if m["auto"] else m["efforts"][0]
 
 
+def pick_default(avail, engine, pref=None):
+    """Модель и уровень рассуждения по умолчанию: сначала личный выбор, иначе настройка сервиса."""
+    models = avail[engine]
+    slugs = [m["slug"] for m in models]
+    wanted = (pref or {}).get("model") or settings.get(settings.DEFAULT_MODEL[engine].name)
+    model = wanted if wanted in slugs else slugs[0]
+    wanted_effort = (pref or {}).get("effort", "")
+    if wanted_effort and not allowed_model(avail, engine, model, wanted_effort):
+        effort = wanted_effort
+    else:
+        effort = default_effort(avail, engine, model)
+    return model, effort
+
+
 def new_chat(uid, engine, **extra):
     """Беседа с моделью по умолчанию, если она пользователю доступна."""
     avail = users.available(users.settings(uid))
     if engine not in avail:
         raise Refused(403, "Эта сеть вам недоступна")
-    slugs = [m["slug"] for m in avail[engine]]
-    wanted = settings.get(settings.DEFAULT_MODEL[engine].name)
-    model = wanted if wanted in slugs else slugs[0]
-    meta = core.create_chat(uid, engine, model, default_effort(avail, engine, model))
+    pref = users.prefs(uid)["defaults"].get(engine)
+    model, effort = pick_default(avail, engine, pref)
+    meta = core.create_chat(uid, engine, model, effort)
     return core.save_chat(uid, {**meta, **extra}) if extra else meta
 
 
 def transfer_targets(uid, meta):
     avail = users.available(users.settings(uid))
+    defaults = users.prefs(uid)["defaults"]
     targets = []
     for engine, models in avail.items():
         if engine == meta["engine"] or not models:
             continue
-        wanted = settings.get(settings.DEFAULT_MODEL[engine].name)
-        model = next((m["slug"] for m in models if m["slug"] == wanted), models[0]["slug"])
+        model, effort = pick_default(avail, engine, defaults.get(engine))
         targets.append({"engine": engine, "name": core.ENGINE_NAMES[engine], "model": model,
-                        "effort": default_effort(avail, engine, model)})
+                        "effort": effort})
     return targets
 
 
@@ -341,7 +354,8 @@ async def work(uid, meta, prompt, images, job, data, channel="web"):
         meta["updated"] = time.time()
         core.save_chat(uid, meta)  # у codex здесь появляется id сессии
         quota = data["quota_mb"] * 2 ** 20
-        if quota and usage.disk(uid)["total"] > quota:
+        disk_over = bool(quota and usage.disk(uid)["total"] > quota)
+        if disk_over:
             await push(key, job, {"kind": "warning", "text": "Память закончилась: новые файлы загрузить "
                                   "не получится. Удалите ненужные беседы или попросите администратора "
                                   "увеличить лимит."})
@@ -351,9 +365,20 @@ async def work(uid, meta, prompt, images, job, data, channel="web"):
             save_busy()
             job.cond.notify_all()
         if not in_tg(meta) and not watchers[key]:
-            # Беседу никто не смотрит (вкладку закрыли или свернули): ответ готов — скажем
-            # в Telegram и пушем на устройства, где уведомления включены.
-            title = meta["title"] or "беседа без названия"
-            if notify:
-                await notify(uid, f"Ответ готов: {title}")
-            await web_push.notify(uid, "Ответ готов", title, "/#" + meta["id"])
+            # Беседу никто не смотрит (вкладку закрыли или свернули): проверяем личные настройки уведомлений.
+            notif = users.prefs(uid)["notifications"]
+            if notif["enabled"]:
+                title = meta["title"] or "беседа без названия"
+                if ok and notif["reply_ready"]:
+                    if notify:
+                        await notify(uid, f"Ответ готов: {title}")
+                    await web_push.notify(uid, "Ответ готов", title, "/#" + meta["id"])
+                elif not ok and not job.stopped and notif["errors"]:
+                    kind = "Лимит исчерпан" if limited else "Ошибка в беседе"
+                    if notify:
+                        await notify(uid, f"{kind}: {title}")
+                    await web_push.notify(uid, kind, title, "/#" + meta["id"])
+                if disk_over and notif["limits"]:
+                    if notify:
+                        await notify(uid, "Память закончилась: освободите место в хранилище.")
+                    await web_push.notify(uid, "Память закончилась", "Освободите место в хранилище", "/#" + meta["id"])

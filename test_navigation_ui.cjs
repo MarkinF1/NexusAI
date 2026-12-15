@@ -113,11 +113,13 @@ function browser() {
   assert.equal(retry.textContent,'Повторить');await retry.onclick();assert.equal(attempts,2);
 
   const settings=browser();let usersDone;
-  Object.assign(settings.c,{me:{name:'owner',is_admin:true},pauseVoice(){},side(){},setLevel(){},showPush(){},
+  Object.assign(settings.c,{me:{name:'owner',is_admin:true},pauseVoice(){},side(){},setLevel(){},setUsersLevel(){},showPush(){},
     loadUsers:()=>new Promise(resolve=>{usersDone=resolve;})});
-  vm.runInContext(source.slice(source.indexOf('let settingsOpenGen ='),source.indexOf('function startupError(')),settings.c);
-  const opening=settings.c.$('#settings-open').onclick();
-  assert.equal(settings.c.$('#settings').open,true,'settings must open before loading the participants');
+  vm.runInContext(source.slice(source.indexOf('let usersDialogGen ='),source.indexOf('function startupError(')),settings.c);
+  await settings.c.$('#settings-open').onclick();
+  assert.equal(settings.c.$('#settings').open,true,'settings opens synchronously');
+  const opening=settings.c.$('#people-open').onclick();
+  assert.equal(settings.c.$('#users-dialog').open,true,'participants dialog must open before loading the participants');
   usersDone();await opening;
   Object.assign(settings.c,{showLogin(){settings.c.loginShown=true;},start:async()=>{throw new Error('network unavailable');}});
   vm.runInContext(source.slice(source.indexOf('function startupError('),source.indexOf('start().catch(startupError)')),settings.c);
@@ -224,10 +226,16 @@ function browser() {
     el:(...args)=>Object.assign(new Node(...args),{style:{}}),
     current:{engine:'codex'}, NAME:{codex:'ChatGPT'}, WINDOW:{five_hour:'5 ч',seven_day:'неделя'},
     me:{id:1, disk:{used:2**20, quota:4*2**20}, limits:{codex:windows}},
-    engineLabel:(_,name)=>name,
-    cardTab:'info', card:{
-      user:{id:1,name:'Владелец'}, settings:{quota_mb:4,access:{}},
-      stats:{limits:{codex:windows},disk:{total:2**20,sessions:2**20,files:0}},
+    engineLabel:(_,name)=>name || 'ChatGPT',
+    userColor:()=>'hsl(244 65% 58%)',
+    statsChart:(parts,total,free)=>new Node('div','disk-chart',`${parts.length}:${total}:${free}`),
+    myStorageChart:(data)=>new Node('div','disk-chart',`storage:${data.used}:${data.free}`),
+    checkbox:(label)=>new Node('label','check',typeof label === 'string' ? label : 'net'),
+    numberField:(label,val)=>Object.assign(new Node('label','num',label),{value:val}),
+    cardTab:'engines', cardLimitsEngine:null, cardAccessEngine:null, card:{
+      user:{id:1,name:'Владелец',login:'owner',nickname:'Владелец'},
+      settings:{quota_mb:4,compact_mb:0,access:{},engines:{codex:{on:true,limit_5h:60,limit_week:100,models:{}}}},
+      stats:{chats:2,messages:5,last:0,limits:{codex:windows},disk:{total:2**20,sessions:2**20,files:0}},
       catalog:{codex:[]}, subscription:{codex:{five_hour:{percent:60},seven_day:{percent:100}}},
     },
   });
@@ -248,19 +256,24 @@ function browser() {
   assert.equal(diskMeter.children[1].textContent,'Свободно 3.0 МБ из 4.0 МБ');
   assert.equal(diskMeter.children[2].children[0].style.width,'75%');
   limits.c.showCard();
-  const rows = limits.c.$('#card').children[1].children[1].children;
-  assert.ok(rows.some(row=>row.children[1].textContent.startsWith('Осталось 66.67% личной квоты')));
-  assert.ok(rows.some(row=>row.children[1].textContent === '5 ч 40%, неделя 0%'));
+  const [overview, enginesPanel] = limits.c.$('#users-card').children;
+  assert.equal(overview.className,'user-overview');
+  assert.deepEqual(overview.children[2].children.map(tab=>tab.textContent),['Использование и лимиты','Хранилище','Доступ']);
+  assert.equal(enginesPanel.children[0].textContent,'Использование и лимиты');
+  assert.equal(enginesPanel.children[1].className,'limit-tabs');
   limits.c.cardTab = 'memory';
-  limits.c.numberField = label => new Node('label','',label);
   limits.c.showCard();
-  assert.equal(limits.c.$('#card').children[1].children[2].value,3*2**20);
-  limits.c.card.user = {id:2,name:'Владелец',is_creator:true,is_admin:true};
+  const memoryPanel = limits.c.$('#users-card').children[1];
+  assert.equal(memoryPanel.children[0].textContent,'Хранилище');
+  assert.equal(memoryPanel.children[1].children[1].textContent,`storage:${2**20}:${3*2**20}`);
+  limits.c.card.user = {id:2,name:'Владелец',login:'owner',nickname:'Владелец',is_creator:true,is_admin:true};
   limits.c.showCard();
-  const [creatorTabs, creatorPanel] = limits.c.$('#card').children;
-  assert.deepEqual(creatorTabs.children.map(tab=>tab.textContent),['Информация']);
-  assert.equal(creatorPanel.children[0].textContent,'Владелец (создатель)');
-  assert.ok(!creatorPanel.children.some(node=>node.className === 'actions'));
+  assert.equal(limits.c.$('#users-card').children.length,1);
+  const [creatorOverview] = limits.c.$('#users-card').children;
+  assert.equal(creatorOverview.children[0].tag,'div');
+  assert.equal(creatorOverview.children[0].children[1].textContent,'Владелец');
+  assert.ok(creatorOverview.children.some(node=>node.textContent === 'Аккаунтом управляет создатель.'));
+  assert.ok(!creatorOverview.children.some(node=>node.className === 'user-overview-actions'));
   const styles = browser();
   const created = [];
   const sections = ['trending', 'templates', 'styles'];
