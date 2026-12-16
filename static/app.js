@@ -675,7 +675,7 @@ function showLimits() {
     .map((w) => `Лимит ${NAME[engine]} (${WINDOW[w]}) исчерпан, сброс ${when(windows[w].resets_at)}.`) : [];
   const limited = warnings.length > 0;
   if (diskFull) warnings.push("Память закончилась: новые файлы загрузить не получится.");
-  $("#limits").replaceChildren(...(windows ? Object.keys(WINDOW).map((w) => {
+  $("#limits").replaceChildren(...(windows && me.show_chat_limits !== false ? Object.keys(WINDOW).map((w) => {
     const x = windows[w];
     const reset = x.resets_at ? new Date(x.resets_at * 1000).toLocaleString("ru", {
       day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
@@ -3117,7 +3117,7 @@ function listField(label, list, onchange, placeholder) {
 
 function changed() {
   const save = $("#users-card .actions.save");
-  if (save) save.hidden = JSON.stringify(card.settings) === card.saved;
+  if (save && card) save.hidden = JSON.stringify(card.settings) === card.saved;
 }
 
 function displayName(u) {
@@ -3160,6 +3160,7 @@ function row(name, value) {
 }
 
 const TABS = { engines: "Использование и лимиты", memory: "Хранилище", access: "Доступ" };
+const CHAT_LIMIT_DISPLAY = "Показывать остатки лимитов в чатах";
 
 function engineTabBar(engines, activeEngine, idPrefix, panelId, onSelect) {
   const tabs = el("div", "limit-tabs");
@@ -3279,6 +3280,11 @@ function showCard() {
   panel.append(el("h3", "", TABS[cardTab]));
 
   if (cardTab === "engines") {
+    const option = el("div", "option");
+    option.append(checkbox(CHAT_LIMIT_DISPLAY, settings.show_chat_limits !== false, (checked) => {
+      settings.show_chat_limits = checked;
+    }));
+    panel.append(option);
     const engines = Object.keys(card.catalog);
     if (!engines.length) {
       panel.append(el("p", "muted", "На сервере нет подключённых нейросетей."));
@@ -3438,7 +3444,10 @@ function showCard() {
   save.type = "button";
   save.onclick = async () => {
     try {
-      card.settings = await api(`/api/users/${user.id}/settings`, { method: "PUT", json: settings });
+      const payload = { ...settings };
+      // Не перезаписываем выбор, который участник мог изменить после открытия карточки.
+      if (settings.show_chat_limits === JSON.parse(card.saved).show_chat_limits) delete payload.show_chat_limits;
+      card.settings = await api(`/api/users/${user.id}/settings`, { method: "PUT", json: payload });
       await openCard(user.id, true);
       if (user.id === me.id) { models = await api("/api/models"); if (current) showHeader(); refreshMe(false); }
     } catch (e) { alert(e.message); }
@@ -3999,8 +4008,36 @@ function openMyLimits() {
   const panel = el("section", "panel");
   const section = el("section", "disk-stats");
   const content = el("div");
+  const option = el("div", "option");
+  const uid = me.id;
+  const label = checkbox(CHAT_LIMIT_DISPLAY, me.show_chat_limits !== false, async (checked) => {
+    input.disabled = true;
+    error.hidden = true;
+    try {
+      const saved = await api("/api/me/chat-limit-display", {
+        method: "PUT", json: { show_chat_limits: checked },
+      });
+      if (me?.id === uid) {
+        meRefreshGen++;
+        me.show_chat_limits = saved.show_chat_limits;
+        input.checked = saved.show_chat_limits;
+        showLimits();
+      }
+    } catch (err) {
+      input.checked = me?.show_chat_limits !== false;
+      error.textContent = err.message;
+      error.hidden = false;
+    } finally {
+      input.disabled = false;
+    }
+  });
+  const input = label.firstChild;
+  const error = el("div", "error");
+  error.setAttribute("role", "alert");
+  error.hidden = true;
+  option.append(label, error);
   section.append(el("h4", "", "Ваши лимиты ИИ"), content);
-  panel.append(el("h3", "", "Использование и лимиты"), section);
+  panel.append(el("h3", "", "Использование и лимиты"), option, section);
   $("#card").replaceChildren(panel);
   setLevel("section");
   return loadStats(content, "/api/me/limits", myLimitTabs, "Загружаем лимиты…", "Не удалось получить лимиты.");

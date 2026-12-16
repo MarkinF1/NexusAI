@@ -309,8 +309,8 @@ class Node {
   assert.deepEqual(sectionButtons.map((b) => b.textContent), ['Использование и лимиты', 'Хранилище', 'Доступ']);
   // Engines tab has segmented engine tabs, 5h & 7d limit charts with inputs, and models below
   assert.equal(userPanel.children[0].textContent, 'Использование и лимиты');
-  assert.equal(userPanel.children[1].children.length, 2);
-  const engineCard = userPanel.children[2].children[0];
+  assert.equal(userPanel.children[2].children.length, 2);
+  const engineCard = userPanel.children[3].children[0];
   assert.equal(engineCard.dataset.engine, 'claude');
   assert.equal(engineCard.children[1].children[0].textContent, 'Лимит на 5 часов');
   assert.equal(engineCard.children[1].children[1].children[0].children[0].textContent, '2:100:76');

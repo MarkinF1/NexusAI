@@ -19,6 +19,7 @@ function network(fetch) {
 class Node {
   constructor(tag, cls='', text='') { Object.assign(this,{tag,className:cls,textContent:text,children:[],dataset:{},value:'',open:false,attributes:{},handlers:{}}); }
   get childElementCount() { return this.children.length; }
+  get firstChild() { return this.children[0]; }
   get options() { return this.children; }
   get classList() { return {toggle() {}}; }
   append(...items) { this.children.push(...items); }
@@ -230,7 +231,11 @@ function browser() {
     userColor:()=>'hsl(244 65% 58%)',
     statsChart:(parts,total,free)=>new Node('div','disk-chart',`${parts.length}:${total}:${free}`),
     myStorageChart:(data)=>new Node('div','disk-chart',`storage:${data.used}:${data.free}`),
-    checkbox:(label)=>new Node('label','check',typeof label === 'string' ? label : 'net'),
+    checkbox:(label, checked)=>{
+      const option = new Node('label','check',typeof label === 'string' ? label : 'net');
+      option.append(Object.assign(new Node('input'), {checked}));
+      return option;
+    },
     numberField:(label,val)=>Object.assign(new Node('label','num',label),{value:val}),
     cardTab:'engines', cardLimitsEngine:null, cardAccessEngine:null, card:{
       user:{id:1,name:'Владелец',login:'owner',nickname:'Владелец'},
@@ -252,6 +257,13 @@ function browser() {
   assert.equal(week.children[1].textContent,'Осталось 0%');
   assert.equal(week.children[2].children[0].style.width,'0%');
   assert.equal(limits.c.$('#banner').hidden,false);
+  limits.c.me.show_chat_limits = false;
+  limits.c.showMe();
+  assert.equal(limits.c.$('#limits').children.length, 0);
+  assert.equal(limits.c.$('#banner').hidden, false, 'the exhausted-limit warning remains visible');
+  limits.c.me.show_chat_limits = true;
+  limits.c.showMe();
+  assert.equal(limits.c.$('#limits').children.length, 2);
   const diskMeter = limits.c.$('#quota').children[0].children[0];
   assert.equal(diskMeter.children[1].textContent,'Свободно 3.0 МБ из 4.0 МБ');
   assert.equal(diskMeter.children[2].children[0].style.width,'75%');
@@ -260,7 +272,39 @@ function browser() {
   assert.equal(overview.className,'user-overview');
   assert.deepEqual(overview.children[2].children.map(tab=>tab.textContent),['Использование и лимиты','Хранилище','Доступ']);
   assert.equal(enginesPanel.children[0].textContent,'Использование и лимиты');
-  assert.equal(enginesPanel.children[1].className,'limit-tabs');
+  const [limitOption, limitTabs] = enginesPanel.children.slice(1);
+  assert.equal(limitOption.children[0].children[0].checked, true);
+  assert.equal(limitTabs.className, 'limit-tabs');
+  const savedCard = limits.c.card;
+  Object.assign(limits.c, {
+    meRefreshGen: 0, setSideNavActive() {}, setLevel() {}, loadStats() {}, myLimitTabs() {},
+    api: async (path, request) => {
+      assert.equal(path, '/api/me/chat-limit-display');
+      assert.equal(request.method, 'PUT');
+      return request.json;
+    },
+  });
+  vm.runInContext(
+    source.slice(source.indexOf('function checkbox('), source.indexOf('function numberField(')) +
+    source.slice(source.indexOf('function openMyLimits('), source.indexOf('function openMyStorage(')),
+    limits.c
+  );
+  limits.c.openMyLimits();
+  const personalOption = limits.c.$('#card').children[0].children[1];
+  const toggle = personalOption.firstChild.firstChild;
+  assert.equal(toggle.checked, true);
+  toggle.checked = false;
+  toggle.onchange();
+  await tick();
+  assert.equal(limits.c.me.show_chat_limits, false);
+  assert.equal(limits.c.$('#limits').children.length, 0);
+  limits.c.api = async () => { throw Error('Ошибка сохранения'); };
+  toggle.checked = true;
+  toggle.onchange();
+  await tick();
+  assert.equal(toggle.checked, false);
+  assert.equal(personalOption.children[1].textContent, 'Ошибка сохранения');
+  limits.c.card = savedCard;
   limits.c.cardTab = 'memory';
   limits.c.showCard();
   const memoryPanel = limits.c.$('#users-card').children[1];

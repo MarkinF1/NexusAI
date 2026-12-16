@@ -544,12 +544,23 @@ def host_access(data):
 def save_settings(user_id, raw, *, allow_host_access=True):
     data = clean(raw)
     with db() as conn:
-        if not allow_host_access:
+        if not allow_host_access or "show_chat_limits" not in raw:
             conn.execute("BEGIN IMMEDIATE")
-            if host_access(data) != host_access(read_settings(conn, user_id)):
+            previous = read_settings(conn, user_id)
+            if not allow_host_access and host_access(data) != host_access(previous):
                 raise PermissionError("Только создатель может менять доступ вне песочницы")
+            if "show_chat_limits" not in raw:
+                data["show_chat_limits"] = previous["show_chat_limits"]
         conn.execute("UPDATE users SET settings = ? WHERE id = ?", (json.dumps(data), user_id))
     return data
+
+
+def set_chat_limit_display(user_id, show):
+    with contextlib.closing(db()) as conn, conn:
+        conn.execute(
+            "UPDATE users SET settings = json_set(settings, '$.show_chat_limits', json(?)) WHERE id = ?",
+            (json.dumps(show), user_id),
+        )
 
 
 def percent(value):
@@ -581,6 +592,7 @@ def clean(raw):
                        for slug, m in (conf.get("models") or {}).items()},
         }
     return {"quota_mb": quota,
+            "show_chat_limits": raw.get("show_chat_limits") is not False,
             "compact_mb": compact,  # сессия больше — предложить «Сжать беседу»; 0 — не предлагать
             "access": {engine: engine_access(access, engine) for engine in ACCESS},
             "engines": engines}

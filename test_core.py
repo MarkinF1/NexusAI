@@ -250,6 +250,29 @@ class Users(unittest.TestCase):
             self.assertFalse(os.path.exists(users.avatar_path(member)))
             self.assertEqual(member_client.get(f"/api/users/{member}/avatar").status_code, 404)
 
+    def test_chat_limit_display_is_per_user(self):
+        from fastapi.testclient import TestClient
+
+        with tempfile.TemporaryDirectory() as data, unittest.mock.patch.object(core, "DATA", data), \
+                unittest.mock.patch.object(core, "engines", return_value=[]):
+            creator = users.add("owner", "pw", admin=True)
+            member = users.add("member", "pw")
+            owner_client = TestClient(app.app, cookies={app.COOKIE: users.login(creator)})
+            member_client = TestClient(app.app, cookies={app.COOKIE: users.login(member)})
+            self.assertTrue(member_client.get("/api/me").json()["show_chat_limits"])
+            users.save_settings(member, {"quota_mb": 10})
+
+            response = member_client.put("/api/me/chat-limit-display", json={"show_chat_limits": False})
+            self.assertEqual(response.status_code, 200)
+            self.assertFalse(member_client.get("/api/me").json()["show_chat_limits"])
+            self.assertTrue(owner_client.get("/api/me").json()["show_chat_limits"])
+            self.assertEqual(users.settings(member)["quota_mb"], 10)
+
+            url = f"/api/users/{member}/settings"
+            self.assertFalse(owner_client.put(url, json={"quota_mb": 20}).json()["show_chat_limits"])
+            self.assertTrue(owner_client.put(url, json={"quota_mb": 20, "show_chat_limits": True}).json()["show_chat_limits"])
+            self.assertTrue(member_client.get("/api/me").json()["show_chat_limits"])
+
     def test_personal_prefs_limits_and_storage_api(self):
         from fastapi.testclient import TestClient
 

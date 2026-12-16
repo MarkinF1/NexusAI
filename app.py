@@ -176,6 +176,7 @@ def me(user=Depends(current_user)):
     spent = usage.summary(user["id"], data)
     return {**user, "engines": list(avail), "tg_bot": tg.bot_name,
             "prefs": users.prefs(user["id"]),
+            "show_chat_limits": data["show_chat_limits"],
             "disk": {"used": None, "quota": data["quota_mb"] * 2 ** 20},
             "limits": {e: spent[e] for e in avail}}
 
@@ -200,6 +201,16 @@ def save_my_prefs(body: dict, user=Depends(current_user)):
 @app.get("/api/me/limits")
 def my_limits(user=Depends(current_user)):
     return usage.user_limits(user["id"], users.settings(user["id"]))
+
+
+class ChatLimitDisplay(BaseModel):
+    show_chat_limits: bool
+
+
+@app.put("/api/me/chat-limit-display")
+def save_chat_limit_display(body: ChatLimitDisplay, user=Depends(current_user)):
+    users.set_chat_limit_display(user["id"], body.show_chat_limits)
+    return body
 
 
 @app.get("/api/me/storage")
