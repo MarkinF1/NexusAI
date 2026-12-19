@@ -630,7 +630,15 @@ def rescan_and_check(engine):
     else:
         CODEX_BIN = binary
         _codex_version_cache = None
-    return check_engine(engine)
+    state = check_engine(engine)
+    upd = installers.check_update(engine, refresh=True) if state.get("installed") else {
+        "version": "", "latest_version": "", "update_available": False
+    }
+    state.update(upd)
+    with _engine_lock:
+        if engine in _engine_states:
+            _engine_states[engine].update(upd)
+    return state
 
 
 def codex_service_home():
@@ -780,19 +788,27 @@ def engine_statuses():
     for item in result:
         name = item["engine"]
         install = installers.status(name)
+        upd = installers.cached_update(name)
+        item.setdefault("version", upd["version"])
+        item.setdefault("latest_version", upd["latest_version"])
+        item.setdefault("update_available", upd["update_available"])
         item["install_url"] = installers.SOURCES[name][0]
         item["installing"] = install["running"]
+        item["updating"] = bool(install["running"] and install.get("mode") == "update")
         item["install_error"] = install.get("error", "")
         if name in engine_logouts:
             item.update(state="signing_out", available=False, login=False, authorized=False,
                         message="Выполняется выход из аккаунта на сервере")
         elif install["running"]:
-            item.update(state="installing", available=False, login=False, authorized=False,
+            item.update(state="updating" if item["updating"] else "installing",
+                        available=False, login=False, authorized=False,
                         message=install["message"])
         elif install.get("error") and not item["installed"]:
             # Historical task failure is a detail, not a substitute for current system state.
             item["message"] = item.get("message", "CLI не установлен") + ". " + install["error"]
         else:
+            if install.get("error") and item["installed"] and install.get("mode") == "update":
+                item["update_error"] = install["error"]
             with _login_lock:
                 logging_in = _login_sessions.get(name, {}).get("running")
             if logging_in:

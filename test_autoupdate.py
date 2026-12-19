@@ -1,13 +1,21 @@
 """Тесты автообновления (settings.AUTO_UPDATE и autoupdate.reconcile)."""
+import atexit
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest.mock import patch
 
+if "NEXUS_DATA" not in os.environ:
+    _TEST_DATA = tempfile.mkdtemp(prefix="nexus-test-autoupdate-")
+    os.environ["NEXUS_DATA"] = _TEST_DATA
+    atexit.register(shutil.rmtree, _TEST_DATA, True)
+
 import autoupdate
+import installers
 import settings
 
 
@@ -127,6 +135,39 @@ class AutoUpdateTest(unittest.TestCase):
         self.assertFalse(settings.get("auto_update")["enabled"])
         self.assertFalse(tmr.exists())
         self.assertIn(("disable", "--now", autoupdate.TIMER_NAME), calls)
+
+
+class EngineUpdateCheckTest(unittest.TestCase):
+    def setUp(self):
+        installers.clear_version_cache()
+        self.addCleanup(installers.clear_version_cache)
+
+    def test_check_update_detects_newer_version(self):
+        import core
+        with patch.object(core, "installed", return_value=True), \
+             patch.object(installers, "installed_version", return_value="0.177.3"), \
+             patch.object(installers, "latest_version", return_value="0.177.4"):
+            info = installers.check_update("codex", refresh=True)
+        self.assertEqual(info, {"version": "0.177.3", "latest_version": "0.177.4", "update_available": True})
+
+    def test_check_update_false_when_up_to_date(self):
+        import core
+        with patch.object(core, "installed", return_value=True), \
+             patch.object(installers, "installed_version", return_value="1.5.31"), \
+             patch.object(installers, "latest_version", return_value="1.5.31"):
+            info = installers.check_update("agy", refresh=True)
+        self.assertEqual(info, {"version": "1.5.31", "latest_version": "1.5.31", "update_available": False})
+
+    def test_latest_version_parsers(self):
+        with patch.object(installers, "_http_get_text", return_value="2.1.347\n"):
+            self.assertEqual(installers.latest_version("claude"), "2.1.347")
+        codex_json = json.dumps({"assets": [{"browser_download_url": "https://releases.openai.com/codex/releases/0.177.4/codex"}]})
+        with patch.object(installers, "_http_get_text", return_value=codex_json):
+            self.assertEqual(installers.latest_version("codex"), "0.177.4")
+        agy_json = json.dumps({"version": "1.5.31", "url": "https://example.com/a.tar.gz"})
+        with patch.object(installers, "_agy_platform", return_value="linux_amd64"), \
+             patch.object(installers, "_http_get_text", return_value=agy_json):
+            self.assertEqual(installers.latest_version("agy"), "1.5.31")
 
 
 if __name__ == "__main__":

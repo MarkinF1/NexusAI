@@ -10,7 +10,10 @@ function fixture(items) {
   const timers = [], calls = [];
   let current, replacements = 0;
   function el(tag, cls = '', text = '') {
-    return { tag, cls, textContent: text, children: [], append(...nodes) { this.children.push(...nodes); },
+    return { tag, cls, textContent: text, dataset: {}, attributes: {}, children: [],
+      setAttribute(k, v) { this.attributes[k] = v; },
+      append(...nodes) { this.children.push(...nodes); },
+      replaceChildren(...nodes) { this.children = [...nodes]; },
       replaceWith(node) { current = node; replacements++; } };
   }
   const context = { Set, Map, Promise, el, models: {}, confirm: () => true, alert: () => {},
@@ -34,7 +37,7 @@ function fixture(items) {
     setCurrent: (value) => current = value, current: () => current, replacements: () => replacements};
 }
 function buttons(node) {
-  return [ ...(node.tag === 'button' ? [node] : []), ...node.children.flatMap(buttons) ];
+  return [ ...(node.tag === 'button' && node.attributes?.role !== 'tab' ? [node] : []), ...node.children.flatMap(buttons) ];
 }
 const base = {engine: 'codex', name: 'ChatGPT', install_url: 'https://chatgpt.com/codex/install.sh'};
 function descendants(node) { return [node, ...node.children.flatMap(descendants)]; }
@@ -188,5 +191,32 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   await cancelled;
   assert.ok(failedLogin.calls.some(([url, method]) => url.endsWith('/check') && method === 'POST'),
     'failed login also triggers a system recheck');
+
+  // Update available banner and Update button
+  const updatable = {
+    ...base, state: 'available', installed: true, authorized: true,
+    version: '0.177.3', latest_version: '0.177.4', update_available: true,
+  };
+  const updFix = fixture([updatable]);
+  updFix.setCurrent(updFix.api.engineSettings([updatable]));
+  assert.ok(descendants(updFix.current()).some(n => n.textContent === 'Доступно обновление'));
+  assert.ok(descendants(updFix.current()).some(n => n.textContent === '0.177.3 → 0.177.4'));
+  assert.deepEqual(buttons(updFix.current()).map(b => b.textContent), ['Обновить', 'Выйти из аккаунта', 'Проверить']);
+  await buttons(updFix.current()).find(b => b.textContent === 'Обновить').onclick();
+  assert.ok(updFix.calls.some(([url, method]) => url === '/api/engines/codex/update' && method === 'POST'));
+  assert.deepEqual(buttons(updFix.api.engineSettings([{...updatable, state: 'updating', updating: true, installing: true}])), []);
+
+  // Tabbed switching when multiple engines are present
+  const multi = fixture([]);
+  const multiNode = multi.api.engineSettings([
+    {...base, engine: 'claude', name: 'Claude', state: 'missing', installed: false},
+    updatable,
+  ]);
+  const tabButtons = descendants(multiNode).filter(n => n.tag === 'button' && n.attributes?.role === 'tab');
+  assert.equal(tabButtons.length, 2);
+  assert.deepEqual(buttons(multiNode).map(b => b.textContent), ['Установить', 'Проверить']);
+  tabButtons[1].onclick();
+  assert.deepEqual(buttons(multiNode).map(b => b.textContent), ['Обновить', 'Выйти из аккаунта', 'Проверить']);
+
   console.log('PASS: fresh per-provider checks on settings open and task completion/failure, independent results, system-driven buttons, error handling and isolated refresh');
 })().catch(error => { console.error(error); process.exitCode = 1; });

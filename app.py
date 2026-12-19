@@ -968,6 +968,16 @@ def engine_install(engine: str, user=Depends(admin_user)):
         raise HTTPException(400, str(exc))
 
 
+@app.post("/api/engines/{engine}/update")
+def engine_update(engine: str, user=Depends(admin_user)):
+    if any(job.engine == engine for job in jobs.jobs.values()):
+        raise HTTPException(409, "Дождитесь завершения ответов этой сети")
+    try:
+        return core.installers.start(engine, update=True)
+    except (ValueError, OSError, RuntimeError) as exc:
+        raise HTTPException(400, str(exc))
+
+
 @app.get("/api/engines/{engine}/install")
 def engine_install_state(engine: str, user=Depends(admin_user)):
     try:

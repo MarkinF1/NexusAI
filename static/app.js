@@ -4213,6 +4213,7 @@ const ENGINE_STATUS = {
   error: "Недоступна",
   checking: "Проверяется",
   installing: "Устанавливается",
+  updating: "Обновляется",
   install_error: "Ошибка установки",
   authorizing: "Выполняется вход",
   signing_out: "Выполняется выход",
@@ -4306,6 +4307,22 @@ async function installEngine(item, button) {
   }
 }
 
+async function updateEngine(item, button) {
+  const fromTo = item.version && item.latest_version ? ` (${item.version} → ${item.latest_version})` : "";
+  if (!confirm(`Обновить ${item.name}${fromTo}? Будет запущен официальный установщик от пользователя сервиса.`)) return;
+  button.disabled = true;
+  button.textContent = "Обновляем…";
+  try {
+    await api(`/api/engines/${item.engine}/update`, { method: "POST" });
+    await refreshEngineSettings();
+    waitEngineInstall(item.engine);
+  } catch (err) {
+    alert(err.message);
+    button.disabled = false;
+    button.textContent = "Обновить";
+  }
+}
+
 async function waitEngineLogin(engine) {
   if (engineLoginWatchers.has(engine)) return;
   engineLoginWatchers.add(engine);
@@ -4381,108 +4398,201 @@ async function logoutEngine(engine, button) {
   await syncModelsAfterEngineChange().catch((err) => alert(err.message));
 }
 
+let settingsEngineTab = null;
+
+function engineStateCard(item) {
+  const row = el("div", `engine-state ${item.state}`);
+  row.dataset.engine = item.engine;
+  const busy = item.installing || item.updating || ["authorizing", "checking", "signing_out", "updating"].includes(item.state);
+
+  const head = el("div", "engine-head");
+  const title = el("strong", "", item.name);
+  const badge = el("span", "state", ENGINE_STATUS[item.state] || item.state);
+  head.append(title, badge);
+  row.append(head);
+
+  if (item.message) row.append(el("p", "muted engine-msg", item.message));
+
+  if (item.installed && item.update_available && !busy && !item.verification_failed) {
+    const banner = el("div", "engine-update-banner");
+    const info = el("div", "engine-update-text");
+    info.append(el("strong", "", "Доступно обновление"),
+      el("span", "engine-ver", `${item.version} → ${item.latest_version}`));
+    const upd = el("button", "primary", "Обновить");
+    upd.type = "button";
+    upd.onclick = () => updateEngine(item, upd);
+    banner.append(info, upd);
+    row.append(banner);
+  } else if (item.installed && item.version) {
+    const verText = !busy && item.latest_version ? `Версия CLI: v${item.version} · актуальная` : `Версия CLI: v${item.version}`;
+    row.append(el("div", "engine-ver-line muted", verText));
+  }
+  if (item.update_error && !busy) {
+    row.append(el("small", "error", item.update_error));
+  }
+
+  const actions = el("div", "actions engine-actions");
+  if (!item.installed && !busy && !item.verification_failed) {
+    const install = el("button", "primary", item.install_error ? "Повторить установку" : "Установить");
+    install.type = "button";
+    install.onclick = () => installEngine(item, install);
+    actions.append(install);
+  }
+  if (item.login && item.installed && !busy && !item.verification_failed) {
+    const login = el("button", "primary", "Авторизоваться");
+    login.type = "button";
+    login.onclick = async () => {
+      if (item.engine === "codex") {
+        login.disabled = true;
+        login.textContent = "Получаем код…";
+      }
+      try { await loginEngine(item.engine); }
+      finally { login.disabled = false; login.textContent = "Авторизоваться"; }
+    };
+    actions.append(login);
+  } else if (item.authorized && item.installed && !busy && !item.verification_failed) {
+    const logout = el("button", "", "Выйти из аккаунта");
+    logout.type = "button";
+    logout.onclick = () => logoutEngine(item.engine, logout);
+    actions.append(logout);
+  }
+  if (!busy || item.state === "authorizing") {
+    const check = el("button", "", "Проверить");
+    check.type = "button";
+    check.onclick = async () => {
+      check.disabled = true;
+      try {
+        const checked = checkEngineSettings(item.engine);
+        await refreshEngineSettings();
+        await checked;
+        await syncModelsAfterEngineChange();
+      }
+      catch (err) { alert(err.message); check.disabled = false; }
+    };
+    actions.append(check);
+  }
+  if (item.installing || item.updating) waitEngineInstall(item.engine);
+  if (item.state === "authorizing") {
+    const details = engineLoginDetails.get(item.engine);
+    if (item.engine === "codex") {
+      const device = el("div", "engine-device-auth");
+      device.append(el("small", "muted", details?.device_code
+        ? "Скопируйте одноразовый код и введите его на странице входа ChatGPT:"
+        : "Получаем одноразовый код входа…"));
+      if (details?.device_code) {
+        device.append(el("code", "engine-device-code", details.device_code));
+        const copy = el("button", "", "Скопировать код");
+        copy.type = "button";
+        copy.onclick = async () => {
+          try { await copyText(details.device_code); copy.textContent = "Скопировано"; }
+          catch (err) { alert(err.message); }
+        };
+        device.append(copy);
+        if (details.url) {
+          const open = el("button", "primary", "Перейти на страницу входа ChatGPT");
+          open.type = "button";
+          open.onclick = () => window.open(details.url, "_blank", "noopener,noreferrer");
+          device.append(open);
+        }
+      }
+      row.append(device);
+    } else if (details?.url) {
+      const device = el("div", "engine-device-auth");
+      const link = el("a", "", `Перейти на страницу входа ${NAME[item.engine] || item.name}`);
+      link.href = details.url;
+      link.target = "_blank";
+      link.rel = "noopener noreferrer";
+      device.append(link);
+      row.append(device);
+    }
+    if (item.engine !== "codex") {
+      const resume = el("button", "", "Открыть вход");
+      resume.type = "button";
+      resume.onclick = () => loginEngine(item.engine);
+      actions.append(resume);
+    }
+    waitEngineLogin(item.engine);
+  }
+  if (actions.children.length) row.append(actions);
+  return row;
+}
+
 function engineSettings(items) {
   const section = el("section", "engine-settings");
-  section.append(el("h4", "", "Подключение нейросетей"),
-    el("p", "muted", "При открытии настроек проверяются CLI, вход и пробный ответ каждой сети. Подключённые аккаунты общие для всех пользователей сайта. Исчерпанный лимит не отключает сеть."));
-  for (let item of items) {
+  section.append(el("h4", "", "Нейросети"),
+    el("p", "muted", "Подключённые аккаунты общие для всех участников. При открытии проверяются статус и обновления CLI."));
+  const prepared = items.map((raw) => {
+    let item = raw;
     if (engineLogouts.has(item.engine)) {
       item = {...item, state: "signing_out", message: "Выполняется выход из аккаунта на сервере"};
-    } else if (!item.installing && !["authorizing", "signing_out"].includes(item.state)) {
-      if (engineChecks.has(item.engine)) item = {...item, state: "checking", login: false, message: "Проверяем состояние в системе…"};
+    } else if (!item.installing && !item.updating && !["authorizing", "signing_out", "updating"].includes(item.state)) {
+      if (engineChecks.has(item.engine)) item = {...item, state: "checking", login: false, message: "Проверяем состояние и обновления…"};
       else if (engineCheckErrors.has(item.engine)) item = {...item, state: "error", login: false,
         verification_failed: true, message: engineCheckErrors.get(item.engine)};
     }
-    const row = el("div", `engine-state ${item.state}`);
-    const text = el("div");
-    text.append(el("strong", "", item.name), el("span", "state", ENGINE_STATUS[item.state] || item.state),
-      el("small", "muted", item.message));
-    const actions = el("div", "actions");
-    const busy = item.installing || ["authorizing", "checking", "signing_out"].includes(item.state);
-    if (!item.installed && !busy && !item.verification_failed) {
-      const install = el("button", "primary", item.install_error ? "Повторить установку" : "Установить");
-      install.type = "button";
-      install.onclick = () => installEngine(item, install);
-      actions.append(install);
-    }
-    if (item.login && item.installed && !busy && !item.verification_failed) {
-      const login = el("button", "primary", "Авторизоваться");
-      login.type = "button";
-      login.onclick = async () => {
-        if (item.engine === "codex") {
-          login.disabled = true;
-          login.textContent = "Получаем код…";
-        }
-        try { await loginEngine(item.engine); }
-        finally { login.disabled = false; login.textContent = "Авторизоваться"; }
-      };
-      actions.append(login);
-    } else if (item.authorized && item.installed && !busy && !item.verification_failed) {
-      const logout = el("button", "", "Выйти из аккаунта");
-      logout.type = "button";
-      logout.onclick = () => logoutEngine(item.engine, logout);
-      actions.append(logout);
-    }
-    if (!busy || item.state === "authorizing") {
-      const check = el("button", "", "Проверить");
-      check.type = "button";
-      check.onclick = async () => {
-        check.disabled = true;
-        try {
-          const checked = checkEngineSettings(item.engine);
-          await refreshEngineSettings();
-          await checked;
-          await syncModelsAfterEngineChange();
-        }
-        catch (err) { alert(err.message); check.disabled = false; }
-      };
-      actions.append(check);
-    }
-    if (item.installing) waitEngineInstall(item.engine);
-    if (item.state === "authorizing") {
-      const details = engineLoginDetails.get(item.engine);
-      if (item.engine === "codex") {
-        const device = el("div", "engine-device-auth");
-        device.append(el("small", "muted", details?.device_code
-          ? "Скопируйте одноразовый код и введите его на странице входа ChatGPT:"
-          : "Получаем одноразовый код входа…"));
-        if (details?.device_code) {
-          device.append(el("code", "engine-device-code", details.device_code));
-          const copy = el("button", "", "Скопировать код");
-          copy.type = "button";
-          copy.onclick = async () => {
-            try { await copyText(details.device_code); copy.textContent = "Скопировано"; }
-            catch (err) { alert(err.message); }
-          };
-          device.append(copy);
-          if (details.url) {
-            const open = el("button", "primary", "Перейти на страницу входа ChatGPT");
-            open.type = "button";
-            open.onclick = () => window.open(details.url, "_blank", "noopener,noreferrer");
-            device.append(open);
-          }
-        }
-        text.append(device);
-      } else if (details?.url) {
-        const device = el("div", "engine-device-auth");
-        const link = el("a", "", `Перейти на страницу входа ${NAME[item.engine] || item.name}`);
-        link.href = details.url;
-        link.target = "_blank";
-        link.rel = "noopener noreferrer";
-        device.append(link);
-        text.append(device);
-      }
-      if (item.engine !== "codex") {
-        const resume = el("button", "", "Открыть вход");
-        resume.type = "button";
-        resume.onclick = () => loginEngine(item.engine);
-        actions.append(resume);
-      }
-      waitEngineLogin(item.engine);
-    }
-    row.append(text, actions);
-    section.append(row);
+    return item;
+  });
+  if (!prepared.length) return section;
+  // Запускаем фоновый поллинг для любых сетей, где идёт установка/обновление/вход, даже на неактивной вкладке.
+  for (const item of prepared) {
+    if (item.installing || item.updating) waitEngineInstall(item.engine);
+    if (item.state === "authorizing") waitEngineLogin(item.engine);
   }
+  if (prepared.length === 1) {
+    section.append(engineStateCard(prepared[0]));
+    return section;
+  }
+  if (!settingsEngineTab || !prepared.some((x) => x.engine === settingsEngineTab)) {
+    settingsEngineTab = prepared[0].engine;
+  }
+  const tabs = el("div", "limit-tabs engine-tabs");
+  tabs.setAttribute?.("role", "tablist");
+  tabs.setAttribute?.("aria-label", "Нейросети");
+  const panel = el("div", "engine-tab-panel");
+  panel.id = "engine-settings-panel";
+  panel.setAttribute?.("role", "tabpanel");
+
+  const select = (engine) => {
+    settingsEngineTab = engine;
+    for (const tab of tabs.children) {
+      const active = tab.dataset?.engine === engine;
+      tab.setAttribute?.("aria-selected", String(active));
+      tab.tabIndex = active ? 0 : -1;
+    }
+    panel.setAttribute?.("aria-labelledby", "engine-settings-tab-" + engine);
+    const chosen = prepared.find((x) => x.engine === engine) || prepared[0];
+    const cardNode = engineStateCard(chosen);
+    if (panel.replaceChildren) panel.replaceChildren(cardNode);
+    else { panel.children = [cardNode]; }
+  };
+
+  prepared.forEach((item, i) => {
+    const b = el("button", "engine-tab");
+    b.type = "button";
+    b.id = "engine-settings-tab-" + item.engine;
+    if (b.dataset) b.dataset.engine = item.engine;
+    else b.dataset = { engine: item.engine };
+    b.setAttribute?.("role", "tab");
+    b.setAttribute?.("aria-controls", panel.id);
+    b.append(typeof engineLabel === "function" ? engineLabel(item.engine) : el("span", "", item.name));
+    const dotKind = item.update_available ? "update"
+      : item.state === "available" ? "ok"
+      : ["login", "error", "install_error"].includes(item.state) ? "err"
+      : "";
+    if (dotKind) b.append(el("span", `engine-tab-dot ${dotKind}`));
+    b.onclick = () => select(item.engine);
+    b.onkeydown = (event) => {
+      const n = prepared.length;
+      const next = { ArrowRight: (i + 1) % n, ArrowLeft: (i + n - 1) % n, Home: 0, End: n - 1 }[event.key];
+      if (next === undefined) return;
+      event.preventDefault();
+      select(prepared[next].engine);
+      tabs.children[next].focus?.();
+    };
+    tabs.append(b);
+  });
+  select(settingsEngineTab);
+  section.append(tabs, panel);
   return section;
 }
 
@@ -4628,8 +4738,8 @@ function autoUpdateSection(param) {
   return section;
 }
 
-// Общие настройки сервиса (data/settings.json). Форма строится по списку с сервера:
-// сколько параметров и как они называются — не важно.
+// Общие настройки сервиса (data/settings.json). Форма строится по списку с сервера
+// и компактно группируется по тематическим карточкам.
 async function openGeneral() {
   let list, engineStates;
   try { [list, engineStates] = await Promise.all([api("/api/settings"), api("/api/engines")]); }
@@ -4639,13 +4749,11 @@ async function openGeneral() {
   document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "general-open"));
   const form = el("form", "general-settings");
   const autoParam = list.find((p) => p.type === "auto_update");
-  form.append(el("h3", "", "Общие настройки"),
-    el("p", "muted", "Хранятся в data/settings.json и применяются сразу, без перезапуска. "
-      + ".env задаёт только значения при первом запуске."));
-  if (autoParam) form.append(autoUpdateSection(autoParam));
-  form.append(engineSettings(engineStates));
+  form.append(el("h3", "", "Настройки системы"),
+    el("p", "muted", "Хранятся в data/settings.json и применяются сразу, без перезапуска."));
   const changed = {};
   const rows = [];  // [строка, параметр] — для показа по условию shown_if
+  const byName = new Map();
   const valueOf = (name) => changed[name] ?? list.find((x) => x.name === name)?.value;
   const showDependent = () => rows.forEach(([row, p]) => {
     if (p.shown_if) row.hidden = !(valueOf(p.shown_if.name) || []).includes(p.shown_if.value);
@@ -4653,6 +4761,7 @@ async function openGeneral() {
   const bar = el("div", "save-bar");
   bar.append(el("button", "primary", "Сохранить"));
   bar.hidden = true;
+
   for (const p of list) {
     if (p.type === "auto_update") continue;
     const row = el("label", "setting");
@@ -4684,8 +4793,8 @@ async function openGeneral() {
       }
       row.append(el("span", "setting-name", p.title), box);
       if (p.about) row.append(el("small", "muted", p.about));
-      form.append(row);
       rows.push([row, p]);
+      byName.set(p.name, row);
       continue;
     }
     if (p.choices.length) {
@@ -4709,9 +4818,61 @@ async function openGeneral() {
     row.append(el("span", "setting-name", p.title), input);
     if (p.about) row.append(el("small", "muted", p.about));
     if (p.shown_if) row.classList.add("dependent");
-    form.append(row);
     rows.push([row, p]);
+    byName.set(p.name, row);
   }
+
+  const placed = new Set();
+  const take = (names) => names.filter((n) => byName.has(n)).map((n) => { placed.add(n); return byName.get(n); });
+  const makeCard = (title, nodes, gridClass = "") => {
+    const cardBox = el("section", "settings-card");
+    if (title) cardBox.append(el("h4", "", title));
+    if (gridClass) {
+      const grid = el("div", `settings-grid ${gridClass}`);
+      grid.append(...nodes);
+      cardBox.append(grid);
+    } else {
+      cardBox.append(...nodes);
+    }
+    return cardBox;
+  };
+
+  // 1. Обновление системы (автообновление + ожидание ответов)
+  const updateNodes = [];
+  if (autoParam) updateNodes.push(autoUpdateSection(autoParam));
+  updateNodes.push(...take(["update_wait"]));
+  if (updateNodes.length) form.append(makeCard("Обновление системы", updateNodes));
+
+  // 2. Нейросети и обновления CLI (прямой потомок form с классом engine-settings)
+  form.append(engineSettings(engineStates));
+
+  // 3. Модели по умолчанию
+  const modelNodes = take(["claude_model", "codex_model", "agy_model"]);
+  if (modelNodes.length) form.append(makeCard("Модели по умолчанию", modelNodes, "cols-3"));
+
+  // 4. Беседы и лимиты
+  const chatNodes = take(["timeout", "compact_mb", "usage_refresh"]);
+  if (chatNodes.length) form.append(makeCard("Беседы и лимиты", chatNodes, "cols-3"));
+
+  // 5. Голосовые и Telegram
+  const voiceNodes = take(["stt_model", "stt_lang"]);
+  const tgNodes = take(["tg_token"]);
+  if (voiceNodes.length || tgNodes.length) {
+    const mediaCard = el("section", "settings-card");
+    mediaCard.append(el("h4", "", "Голосовые и Telegram"));
+    if (voiceNodes.length) {
+      const grid = el("div", "settings-grid cols-2");
+      grid.append(...voiceNodes);
+      mediaCard.append(grid);
+    }
+    if (tgNodes.length) mediaCard.append(...tgNodes);
+    form.append(mediaCard);
+  }
+
+  // 6. Любые прочие параметры
+  const extraNodes = [...byName.entries()].filter(([name]) => !placed.has(name)).map(([, row]) => row);
+  if (extraNodes.length) form.append(makeCard("Дополнительно", extraNodes));
+
   showDependent();
   form.append(bar);
   form.onsubmit = async (e) => {
