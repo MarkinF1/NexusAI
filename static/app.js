@@ -516,8 +516,16 @@ function lastChat(id) {
   const key = `nexus:last-chat:${me.id}`;
   try {
     if (!arguments.length) return localStorage.getItem(key) || "";
-    if (id) localStorage.setItem(key, id);
-    else localStorage.removeItem(key);
+    if (id) {
+      localStorage.setItem(key, id);
+      localStorage.setItem("nexus:last-opened-chat", id);
+    } else {
+      const previous = localStorage.getItem(key);
+      localStorage.removeItem(key);
+      if (localStorage.getItem("nexus:last-opened-chat") === previous) {
+        localStorage.removeItem("nexus:last-opened-chat");
+      }
+    }
   } catch {
     // Запрет хранилища в браузере не должен мешать открывать беседы.
   }
@@ -525,11 +533,29 @@ function lastChat(id) {
 }
 
 async function start() {
-  const [user, availableModels, chats] = await Promise.all([
-    api("/api/me"),
-    api("/api/models"),
-    loadChats(),
-  ]);
+  const linkedChat = location.hash.slice(1);
+  let candidate = linkedChat;
+  if (!candidate) {
+    try { candidate = localStorage.getItem("nexus:last-opened-chat"); } catch {}
+  }
+  // Start history alongside the account and list requests. Only use it once
+  // the normal startup selection has confirmed the chat for this account.
+  const prefetch = new AbortController();
+  const pendingChat = /^[a-f0-9]{32}$/.test(candidate || "")
+    ? api(`/api/chats/${candidate}`, { signal: prefetch.signal })
+      .then(data => ({ data }), error => ({ error }))
+    : null;
+  let user, availableModels, chats;
+  try {
+    [user, availableModels, chats] = await Promise.all([
+      api("/api/me"),
+      api("/api/models"),
+      loadChats(),
+    ]);
+  } catch (error) {
+    prefetch.abort();
+    throw error;
+  }
   me = user;
   models = availableModels;
   $("#login").hidden = true;
@@ -541,8 +567,13 @@ async function start() {
   const saved = lastChat();
   const remembered = chats.some((chat) => chat.id === saved) ? saved : "";
   if (saved && !remembered) lastChat("");
-  const id = location.hash.slice(1) || remembered;
-  if (id && await openChat(id, undefined, { refreshChats: false })) return;
+  const id = linkedChat || remembered;
+  if (id !== candidate) prefetch.abort();
+  if (id && await openChat(id, undefined, {
+    refreshChats: false,
+    prefetched: id === candidate ? pendingChat : null,
+    request: id === candidate ? prefetch : null,
+  })) return;
   showEmpty();
 }
 
@@ -1087,16 +1118,22 @@ let chatOpenGen = 0;
 let chatRequest = null;
 let historyBefore = null, historyLoading = null;
 
-async function openChat(id, found, { refreshChats = true } = {}) {
+async function openChat(id, found, { refreshChats = true, prefetched = null, request = null } = {}) {
   const opening = ++chatOpenGen;
   chatRequest?.abort();
-  const request = chatRequest = new AbortController();
+  request = chatRequest = request || new AbortController();
   pauseVoice();
   stream?.close();
   stream = null;
   let data;
   try {
-    data = await api(`/api/chats/${id}`, { signal: request.signal });
+    if (prefetched) {
+      const result = await prefetched;
+      if (result.error) throw result.error;
+      data = result.data;
+    } else {
+      data = await api(`/api/chats/${id}`, { signal: request.signal });
+    }
   } catch (err) {
     if (!request.signal.aborted && opening === chatOpenGen) alert(err.message);
     return false;

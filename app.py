@@ -4,6 +4,7 @@
 """
 import asyncio
 import contextlib
+import hashlib
 import json
 import logging
 import os
@@ -11,12 +12,13 @@ import re
 import shutil
 import time
 import uuid
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote
 
 import uvicorn
 from fastapi import Depends, FastAPI, File, Form, HTTPException, Request, Response, UploadFile
-from fastapi.responses import FileResponse, StreamingResponse
+from fastapi.responses import FileResponse, HTMLResponse, StreamingResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
@@ -95,9 +97,7 @@ async def security_headers(request: Request, call_next):
                                 "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'")
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
-    # Статику браузер сверяет с сервером при каждой загрузке (по ETag — без
-    # повторного скачивания). Иначе он часами держит старый style.css рядом
-    # с новыми index.html и app.js, и вёрстка разваливается.
+    # HTML and unversioned assets must be revalidated after an update.
     response.headers.setdefault("Cache-Control", "no-cache")
     return response
 
@@ -1116,7 +1116,55 @@ def delete_user(uid: int, user=Depends(admin_user)):
     return {}
 
 
-app.mount("/", StaticFiles(directory=os.path.join(core.HERE, "static"), html=True), name="static")
+STATIC = Path(core.HERE) / "static"
+VERSIONED_ASSETS = {
+    "style.css": "text/css",
+    "app.js": "text/javascript",
+    "image-styles.js": "text/javascript",
+    "vendor/marked.min.js": "text/javascript",
+    "vendor/purify.min.js": "text/javascript",
+}
+
+
+@lru_cache(maxsize=24)
+def read_versioned_asset(name, modified_ns, size):
+    content = (STATIC / name).read_bytes()
+    return hashlib.sha256(content).hexdigest()[:20], content
+
+
+def versioned_asset(name):
+    stat = (STATIC / name).stat()
+    return read_versioned_asset(name, stat.st_mtime_ns, stat.st_size)
+
+
+@app.get("/")
+@app.get("/index.html")
+def index(request: Request):
+    html = (STATIC / "index.html").read_text(encoding="utf-8")
+    for name in VERSIONED_ASSETS:
+        version, _ = versioned_asset(name)
+        html = re.sub(rf'(?<="){re.escape(name)}(?:\?[^"]*)?(?=")',
+                      f"/assets/{version}/{name}", html)
+    etag = '"' + hashlib.sha256(html.encode("utf-8")).hexdigest() + '"'
+    headers = {"ETag": etag}
+    sent_etags = request.headers.get("if-none-match", "").split(",")
+    if any(tag.strip().removeprefix("W/") in (etag, "*") for tag in sent_etags):
+        return Response(status_code=304, headers=headers)
+    return HTMLResponse(html, headers=headers)
+
+
+@app.get("/assets/{version}/{name:path}")
+def public_asset(version: str, name: str):
+    if name not in VERSIONED_ASSETS:
+        raise HTTPException(404)
+    revision, content = versioned_asset(name)
+    if revision != version:
+        raise HTTPException(404)
+    return Response(content, media_type=VERSIONED_ASSETS[name],
+                    headers={"Cache-Control": "public, max-age=31536000, immutable"})
+
+
+app.mount("/", StaticFiles(directory=STATIC, html=True), name="static")
 
 
 if __name__ == "__main__":
