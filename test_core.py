@@ -929,6 +929,30 @@ class Voice(unittest.TestCase):
         core.delete_chat(40, core.load_chat(40, chat))
         self.assertFalse(os.path.exists(folder))
 
+    def test_voice_retry_uses_the_same_recording(self):
+        owner = {"id": 43, "is_admin": False}
+        chat = core.create_chat(43, "claude", "sonnet")["id"]
+        recording_id = "1" * 32
+
+        def upload():
+            return asyncio.run(app.voice(chat, self.upload(), 1.0, "", owner, recording_id))
+
+        with unittest.mock.patch("stt.transcribe", unittest.mock.AsyncMock(return_value="")):
+            with self.assertRaises(HTTPException) as failed:
+                upload()
+        self.assertEqual(failed.exception.status_code, 422)
+        self.assertEqual(core.raw_history(43, chat), [])
+        self.assertFalse(os.path.exists(core.voice_dir(43, chat)))
+
+        with unittest.mock.patch("stt.transcribe", unittest.mock.AsyncMock(return_value="Готово")) as transcribe:
+            first = upload()
+            second = upload()
+        transcribe.assert_awaited_once()
+        self.assertEqual(first["events"][0]["id"], recording_id)
+        self.assertTrue(second["replayed"])
+        self.assertEqual(second["events"], first["events"])
+        self.assertEqual(core.raw_history(43, chat), first["events"])
+
     def test_voice_errors(self):
         owner = {"id": 42, "is_admin": False}
         chat = core.create_chat(42, "claude", "sonnet")["id"]

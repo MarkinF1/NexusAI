@@ -1166,6 +1166,7 @@ async function openChat(id, found, { refreshChats = true, prefetched = null, req
   historyBefore = data.before;
   historyLoading = null;
   showHistoryMore();
+  renderVoiceDraft();
   // Голосовое расшифровывается, а запрос ушёл из другой вкладки или до перезагрузки:
   // показываем ожидание и перечитываем беседу, пока расшифровка не появится.
   waiting = data.transcribing && !transcribing.has(id);
@@ -2135,6 +2136,7 @@ async function sendMessage(text, voice) {
 
 const VOICE_LIMIT = 5 * 60;  // секунд; дальше запись отправляется сама
 const transcribing = new Set();  // беседы, где эта вкладка ждёт расшифровку
+const voiceDrafts = new Map();  // записи с ошибкой остаются доступными при смене чата
 let waiting = false;  // в открытой беседе расшифровка идёт по чужому запросу
 let rec = null;  // идущая запись
 let feedGen = 0;  // растёт при каждой перерисовке ленты
@@ -2176,12 +2178,17 @@ for (const button of [sendButton, $("#attachment-mic")].filter(Boolean)) {
 }
 
 async function startRecording(e, button) {
+  if (currentVoiceDraft()) {
+    alert("Повторите отправку или удалите предыдущую запись.");
+    return;
+  }
   if (!navigator.mediaDevices?.getUserMedia || !window.MediaRecorder) {
     alert(window.isSecureContext ? "Этот браузер не умеет записывать звук"
       : "Запись голоса браузер разрешает только по https или на localhost");
     return;
   }
-  const r = rec = { button, pointer: e.pointerId, x: e.clientX, held: true, chunks: [], levels: [] };
+  const r = rec = { button, pointer: e.pointerId, x: e.clientX, held: true, chunks: [], levels: [],
+    chat: current?.id, user: me?.id };
   try { button.setPointerCapture(e.pointerId); } catch {}
   // AudioContext — сразу в жесте: созданный после await iOS держит на паузе.
   const Context = window.AudioContext || window.webkitAudioContext;
@@ -2259,9 +2266,10 @@ function finishRecording(ok) {
   if (ok && duration < 0.6) micHint();
   r.recorder.onstop = () => {
     stopTracks(r);
-    if (ok && duration >= 0.6 && r.chunks.length) {
-      uploadVoice(new Blob(r.chunks, { type: r.recorder.mimeType || "audio/webm" }), duration, peaksOf(r.levels));
-    }
+    if (!ok || duration < 0.6 || r.user !== me?.id) return;
+    if (r.chunks.length) {
+      uploadVoice(new Blob(r.chunks, { type: r.recorder.mimeType || "audio/webm" }), duration, peaksOf(r.levels), r.chat);
+    } else alert("Браузер не записал звук. Проверьте микрофон.");
   };
   r.recorder.stop();
 }
@@ -2279,49 +2287,127 @@ function peaksOf(levels, n = 48) {
   return out.map((v) => Math.round(v / top * 1000) / 1000);
 }
 
-function transcribingNode() {
+function transcribingNode(message = "Расшифровываю…") {
   const node = el("div", "msg-transcribing");
   const eq = el("span", "eq");
   for (let i = 0; i < 5; i++) eq.append(el("span"));
-  node.append(eq, el("span", "shimmer", "Расшифровываю…"));
+  node.append(eq, el("span", "shimmer", message));
   return node;
 }
 
-async function uploadVoice(blob, duration, peaks) {
-  const chat = current.id, gen = feedGen;
-  const feed = $("#feed");
-  // До ответа сервера — голосовое из памяти браузера и «Расшифровываю…».
-  const local = voiceNode({ duration, peaks }, URL.createObjectURL(blob));
-  const wait = transcribingNode();
-  feed.insertBefore(local, $("#feed > .thinking"));
-  feed.insertBefore(wait, $("#feed > .thinking"));
-  scrollDown(true);
-  transcribing.add(chat);
+function currentVoiceDraft() {
+  return current && me ? voiceDrafts.get(`${me.id}:${current.id}`) : null;
+}
+
+function renderVoiceDraft() {
+  const draft = currentVoiceDraft();
+  if (!draft) return;
+  const feed = $("#feed"), before = $("#feed > .thinking");
+  if (draft.local?.parentNode !== feed) {
+    draft.local = voiceNode(draft, draft.url);
+    feed.insertBefore(draft.local, before);
+  }
+  draft.status?.remove();
+  if (draft.error) {
+    draft.status = el("div", "msg-error");
+    const actions = el("div", "actions");
+    const retry = el("button", "", "Повторить");
+    const remove = el("button", "", "Удалить");
+    retry.type = remove.type = "button";
+    retry.onclick = () => sendVoiceDraft(draft);
+    remove.onclick = () => clearVoiceDraft(draft);
+    actions.append(retry, remove);
+    draft.status.append(el("div", "", draft.error), actions);
+  } else {
+    draft.status = transcribingNode(draft.phase === "upload" ? "Отправляю…" : "Расшифровываю…");
+    draft.status.setAttribute("role", "status");
+  }
+  feed.insertBefore(draft.status, before);
+}
+
+function clearVoiceDraft(draft) {
+  if (playing?.node === draft.local) pauseVoice();
+  draft.local?.remove();
+  draft.status?.remove();
+  URL.revokeObjectURL(draft.url);
+  voiceDrafts.delete(draft.key);
   updateSend();
+}
+
+function uploadVoice(blob, duration, peaks, chat = current?.id) {
+  if (!chat || !me) return;
+  const key = `${me.id}:${chat}`;
+  if (voiceDrafts.has(key)) return;
+  const id = Array.from(crypto.getRandomValues(new Uint8Array(16)), (byte) => byte.toString(16).padStart(2, "0")).join("");
+  const draft = { id, key, chat, blob, duration, peaks, url: URL.createObjectURL(blob) };
+  voiceDrafts.set(key, draft);
+  return sendVoiceDraft(draft);
+}
+
+function requestVoice(draft, onUploaded) {
+  const { blob, duration, peaks, id, chat } = draft;
   const ext = blob.type.includes("mp4") ? "m4a" : blob.type.includes("ogg") ? "ogg" : "webm";
   const body = new FormData();
   body.append("audio", blob, "voice." + ext);
   body.append("duration", duration.toFixed(2));
   body.append("peaks", JSON.stringify(peaks));
-  let events = null;
+  body.append("recording_id", id);
+  return new Promise((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    xhr.open("POST", `/api/chats/${chat}/voice`);
+    xhr.responseType = "json";
+    xhr.timeout = 120000;
+    xhr.upload.onload = onUploaded;
+    xhr.onerror = () => reject(new Error("Связь с сервером прервалась"));
+    xhr.ontimeout = () => reject(new Error("Сервер не ответил вовремя"));
+    xhr.onabort = () => reject(new Error("Запрос прерван"));
+    xhr.onload = () => {
+      const { status, response } = xhr;
+      if (status >= 200 && status < 300 && Array.isArray(response?.events)) return resolve(response);
+      if (status === 401) showLogin();
+      const detail = typeof response?.detail === "string" ? response.detail : "Не удалось обработать голосовое";
+      reject(new Error(`${detail} (HTTP ${status})`));
+    };
+    xhr.send(body);
+  });
+}
+
+async function sendVoiceDraft(draft) {
+  const { chat } = draft, gen = feedGen;
+  if (transcribing.has(chat)) return;
+  draft.phase = "upload";
+  draft.error = "";
+  transcribing.add(chat);
+  const visible = () => currentVoiceDraft() === draft;
+  if (visible()) {
+    renderVoiceDraft();
+    scrollDown(true);
+    updateSend();
+  }
+  let result;
   try {
-    ({ events } = await api(`/api/chats/${chat}/voice`, { method: "POST", body }));
+    result = await requestVoice(draft, () => {
+      draft.phase = "recognition";
+      if (visible()) renderVoiceDraft();
+    });
   } catch (err) {
-    alert(err.message);
+    const stage = draft.phase === "upload" ? "при отправке записи" : "после загрузки записи";
+    draft.error = `Сбой ${stage}. ${err.message}`;
+    console.warn("Ошибка голосового", { id: draft.id, stage, error: err.message });
+  } finally {
+    transcribing.delete(chat);
   }
-  transcribing.delete(chat);
-  if (playing?.node === local) pauseVoice();
-  URL.revokeObjectURL(local.voice.src);
-  if (current?.id !== chat) return;
-  if (feedGen !== gen) return openChat(chat);  // ленту перерисовали — берём журнал целиком
-  local.remove();
-  wait.remove();
-  if (events) {
-    events.forEach((event) => render(event));
-    count += events.length;
-    scrollDown();
+  if (!result) {
+    if (visible()) { renderVoiceDraft(); updateSend(); }
+    return;
   }
-  updateSend();
+  const show = visible();
+  clearVoiceDraft(draft);
+  if (!show) return;
+  if (result.replayed || feedGen !== gen) return openChat(chat);
+  result.events.forEach((event) => render(event));
+  count += result.events.length;
+  scrollDown();
   showSize();
 }
 

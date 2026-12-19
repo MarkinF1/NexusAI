@@ -14,6 +14,7 @@ import time
 import uuid
 from functools import lru_cache
 from pathlib import Path
+from typing import Annotated
 from urllib.parse import quote
 
 import uvicorn
@@ -94,7 +95,7 @@ async def security_headers(request: Request, call_next):
     response = await call_next(request)
     # Свой CSP ответа сильнее: файлы библиотеки отдаются с sandbox.
     response.headers.setdefault("Content-Security-Policy",
-                                "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'")
+                                "default-src 'self'; img-src 'self' data: blob:; media-src 'self' blob:; style-src 'self' 'unsafe-inline'")
     response.headers["X-Frame-Options"] = "DENY"
     response.headers["X-Content-Type-Options"] = "nosniff"
     # HTML and unversioned assets must be revalidated after an update.
@@ -514,41 +515,66 @@ def voice_peaks(raw):
 
 @app.post("/api/chats/{chat}/voice")
 async def voice(chat: str, audio: UploadFile = File(...), duration: float = Form(...), peaks: str = Form(""),
-                user=Depends(current_user)):
+                user=Depends(current_user), recording_id: Annotated[str, Form()] = ""):
     """Голосовое: сохраняется, встаёт в журнал и сразу расшифровывается.
     Возвращает новые события журнала — голосовое и расшифровку или ошибку."""
     meta = own_chat(user, chat)
-    idle(user, chat)
+    if recording_id and not VOICE_ID.fullmatch(recording_id):
+        raise HTTPException(400, "Неверный идентификатор записи")
+    key = (user["id"], chat)
     in_tg(meta)
     if jobs.draining():
         raise HTTPException(503, jobs.UPDATING)
     if not 0 < duration <= MAX_VOICE_SECONDS:
         raise HTTPException(400, f"Голосовое должно быть до {MAX_VOICE_SECONDS // 60} минут")
     data = await upload_bytes(audio, MAX_VOICE)
+    if recording_id:
+        history = core.raw_history(*key)
+        saved = next((e for e in history if e.get("kind") == "voice" and e.get("id") == recording_id), None)
+        transcript = next((e for e in history if e.get("kind") == "transcript" and e.get("voice") == recording_id), None)
+        if saved and transcript:
+            return {"events": [saved, transcript], "replayed": True}
+    else:
+        saved = None
+    idle(user, chat)
     ext = VOICE_TYPES.get((audio.content_type or "").split(";")[0].strip(), "webm")
-    vid = uuid.uuid4().hex
-    folder = session_files.directory(core.voice_dir(user["id"], chat))
-    (Path(folder) / f"{vid}.{ext}").write_bytes(data)
-    key = (user["id"], chat)
-    added = [{"kind": "voice", "id": vid, "ext": ext, "duration": round(duration, 2),
-              "peaks": voice_peaks(peaks), "ts": time.time()}]
-    core.append_history(*key, added[0])
+    vid = recording_id or uuid.uuid4().hex
+    entry = saved or {"kind": "voice", "id": vid, "ext": ext, "duration": round(duration, 2),
+                      "peaks": voice_peaks(peaks), "ts": time.time()}
+
+    def save_recording():
+        folder = session_files.directory(core.voice_dir(*key))
+        (Path(folder) / f"{vid}.{entry['ext']}").write_bytes(data)
+        core.append_history(*key, entry)
+
+    if not recording_id:  # Прежний клиент ожидает увидеть запись даже при ошибке Whisper.
+        save_recording()
     jobs.transcribing[key] += 1
     jobs.save_busy()
+    log.info("Начата расшифровка voice=%s bytes=%s duration=%.2f", vid, len(data), duration)
     try:
         text = await stt.transcribe(data)
-        added.append({"kind": "transcript", "voice": vid, "text": text} if text else
-                     {"kind": "warning", "text": "В голосовом не удалось разобрать речь"})
-    except Exception as e:  # битый файл, нет модели, не хватило памяти — беседа не должна встать
-        log.exception("расшифровка голосового")
-        added.append({"kind": "warning", "text": f"Не удалось расшифровать голосовое: {e}"})
+    except Exception as e:
+        log.exception("Ошибка расшифровки voice=%s", vid)
+        if recording_id:
+            raise HTTPException(500, "Ошибка распознавания речи на сервере") from e
+        outcome = {"kind": "warning", "text": f"Не удалось расшифровать голосовое: {e}"}
+    else:
+        if text:
+            outcome = {"kind": "transcript", "voice": vid, "text": text}
+        elif recording_id:
+            raise HTTPException(422, "В голосовом не удалось разобрать речь")
+        else:
+            outcome = {"kind": "warning", "text": "В голосовом не удалось разобрать речь"}
+        if recording_id and not saved:
+            save_recording()
     finally:
         jobs.transcribing[key] -= 1
         if not jobs.transcribing[key]:
             del jobs.transcribing[key]
         jobs.save_busy()
-    core.append_history(*key, added[1])
-    return {"events": added}
+    core.append_history(*key, outcome)
+    return {"events": [entry, outcome]}
 
 
 async def upload_bytes(upload, limit):
