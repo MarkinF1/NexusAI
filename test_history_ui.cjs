@@ -41,7 +41,7 @@ class Node {
 
 function fixture() {
   const feed = new Node('div'), nodes = new Map([['#feed', feed]]), requests = [], pending = [], limitRefreshes = [];
-  const context = {AbortController, console, current: null, stream: null, count: 0, turn: [], feedGen: 0, waiting: false,
+  const context = {AbortController, ResizeObserver: class { observe() {} }, console, current: null, stream: null, count: 0, turn: [], feedGen: 0, waiting: false,
     compactOffer: false, fixing: null, transcribing: new Map(), chatSearch: {close() {}}, renderVoiceDraft() {},
     NAME: {codex: 'Codex', claude: 'Claude'}, history: {replaceState() {}},
     $: id => {

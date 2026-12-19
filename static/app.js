@@ -1261,9 +1261,70 @@ async function prependHistory(limit) {
   }
 }
 
-$("#feed").addEventListener("scroll", () => {
-  if ($("#chat-search").hidden && $("#feed").scrollTop < 160) loadOlderHistory();
-}, { passive: true });
+// Rotation reflows the text above the viewport. Keep a visible block in place,
+// or follow the last message if the reader was already at the bottom.
+{
+  const feed = $("#feed");
+  let width = feed.clientWidth;
+  let height = feed.clientHeight;
+  let position = null;
+  let restoredTop = null;
+
+  function rememberPosition() {
+    if (!current || !feed.clientHeight || !$("#chat-search").hidden) return;
+    if (feed.scrollHeight - feed.clientHeight - feed.scrollTop <= 24) {
+      position = { generation: feedGen, bottom: true };
+      return;
+    }
+    const top = feed.getBoundingClientRect().top;
+    const visible = node => {
+      const rect = node.getBoundingClientRect();
+      return rect.height > 0 && rect.bottom > top;
+    };
+    const message = Array.prototype.find.call(feed.children, visible);
+    if (!message) return;
+    const block = message.matches(".msg-text")
+      ? Array.prototype.find.call(message.children, visible) || message
+      : message;
+    const rect = block.getBoundingClientRect();
+    position = { generation: feedGen, block, offset: rect.top - top, height: rect.height };
+  }
+
+  feed.addEventListener("scroll", () => {
+    // A resize can emit scroll before ResizeObserver restores the reading position.
+    if (feed.clientWidth !== width || feed.clientHeight !== height) return;
+    rememberPosition();
+    if (restoredTop === feed.scrollTop) {
+      restoredTop = null;
+      return;
+    }
+    restoredTop = null;
+    if ($("#chat-search").hidden && feed.scrollTop < 160) loadOlderHistory();
+  }, { passive: true });
+
+  new ResizeObserver(() => {
+    const widthChanged = width !== feed.clientWidth;
+    const heightChanged = height !== feed.clientHeight;
+    width = feed.clientWidth;
+    height = feed.clientHeight;
+    if (!height || !$("#chat-search").hidden || (!widthChanged && !heightChanged)) return;
+    if (position?.generation === feedGen) {
+      const previousTop = feed.scrollTop;
+      if (position.bottom) {
+        feed.scrollTop = feed.scrollHeight;
+      } else if (widthChanged && feed.contains(position.block)) {
+        const rect = position.block.getBoundingClientRect();
+        // Keep the relative point within a block that spans the viewport.
+        const offset = position.offset < 0
+          ? position.offset * rect.height / position.height
+          : position.offset;
+        feed.scrollTop += rect.top - feed.getBoundingClientRect().top - offset;
+      }
+      if (previousTop !== feed.scrollTop) restoredTop = feed.scrollTop;
+    }
+    rememberPosition();
+  }).observe(feed);
+}
 
 function showHeader() {
   $("#title").textContent = current.title || "Новая беседа";
