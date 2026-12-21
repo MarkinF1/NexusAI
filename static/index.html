@@ -76,16 +76,18 @@
     <div class="side-head">
       <span class="wordmark">NexusAI</span>
     </div>
-    <button id="library-open" class="side-link"><svg width="20" height="20"><use href="#i-library"/></svg><span>Библиотека</span></button>
-    <button id="images-open" class="side-link" type="button" aria-haspopup="dialog"><svg width="20" height="20" aria-hidden="true"><use href="#i-images"/></svg><span>Изображения</span></button>
-    <button id="services-open" class="side-link" type="button" aria-haspopup="dialog" aria-controls="services"><svg width="20" height="20" aria-hidden="true"><use href="#i-services"/></svg><span>Сервисы</span></button>
-    <button id="tasks-open" class="side-link" type="button" aria-haspopup="dialog" aria-controls="tasks"><svg width="20" height="20" aria-hidden="true"><use href="#i-tasks"/></svg><span>Задачи</span></button>
-    <button id="telegram-open" class="side-link" type="button" title="Открыть чат с ботом в Telegram" hidden><img src="icons/telegram.svg" width="20" height="20" alt=""><span>Telegram</span></button>
-    <div class="side-title">
-      <h2>Беседы</h2>
+    <div class="side-scroll">
+      <button id="library-open" class="side-link"><svg width="20" height="20"><use href="#i-library"/></svg><span>Библиотека</span></button>
+      <button id="images-open" class="side-link" type="button" aria-haspopup="dialog"><svg width="20" height="20" aria-hidden="true"><use href="#i-images"/></svg><span>Изображения</span></button>
+      <button id="services-open" class="side-link" type="button" aria-haspopup="dialog" aria-controls="services"><svg width="20" height="20" aria-hidden="true"><use href="#i-services"/></svg><span>Сервисы</span></button>
+      <button id="tasks-open" class="side-link" type="button" aria-haspopup="dialog" aria-controls="tasks"><svg width="20" height="20" aria-hidden="true"><use href="#i-tasks"/></svg><span>Задачи</span></button>
+      <button id="telegram-open" class="side-link" type="button" title="Открыть чат с ботом в Telegram" hidden><img src="icons/telegram.svg" width="20" height="20" alt=""><span>Telegram</span></button>
+      <div class="side-title">
+        <h2>Беседы</h2>
+      </div>
+      <label class="side-search"><svg width="16" height="16"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Поиск по беседам" aria-label="Поиск по беседам" autocomplete="off"></label>
+      <nav id="chats" aria-label="Беседы"></nav>
     </div>
-    <label class="side-search"><svg width="16" height="16"><use href="#i-search"/></svg><input id="search" type="search" placeholder="Поиск по беседам" aria-label="Поиск по беседам" autocomplete="off"></label>
-    <nav id="chats" aria-label="Беседы"></nav>
     <div id="quota"></div>
     <div class="side-foot">
       <button type="button" id="settings-open" class="me-badge" aria-label="Настройки" title="Профиль и настройки">

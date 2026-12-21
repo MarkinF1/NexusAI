@@ -118,7 +118,9 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 
 /* --- Боковая панель --- */
 #main { display: flex; height: 100%; height: 100dvh; }
-#side { width: 272px; flex: none; display: flex; flex-direction: column; overflow-y: auto; background: var(--paper); border-right: 1px solid transparent; }
+#side { width: 272px; flex: none; display: flex; flex-direction: column; overflow: hidden; background: var(--paper); border-right: 1px solid transparent; }
+#side > :not(.side-scroll), .side-scroll > * { flex-shrink: 0; }
+.side-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; overflow-y: auto; overscroll-behavior-y: contain; }
 .side-head { padding: 18px 18px 14px; font-size: 19px; }
 .side-title { display: flex; justify-content: space-between; align-items: center; padding: 4px 10px 6px 18px; }
 .side-title h2 { margin: 0; font-size: 15px; }
@@ -131,7 +133,7 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 .menu button:enabled:hover { background: var(--soft); }
 .menu .muted { padding: 8px 10px; }
 
-#chats { flex: 1; min-height: 96px; overflow-y: auto; padding: 4px 10px; }
+#chats { min-height: 96px; padding: 4px 10px; }
 /* Поиск по беседам: названия и текст сообщений */
 .side-search { display: flex; align-items: center; gap: 8px; margin: 0 10px 4px; padding: 0 10px; border: 1px solid transparent; border-radius: var(--control-radius); background: var(--raised); color: var(--muted); }
 .side-search:focus-within { border-color: var(--engine); }
