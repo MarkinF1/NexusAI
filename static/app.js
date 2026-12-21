@@ -3960,7 +3960,7 @@ function myStorageChart(data) {
     name: c.name,
     value: c.bytes,
     color: STORAGE_COLORS[c.key] || "var(--disk-other)",
-  }));
+  })).sort((a, b) => b.value - a.value);
   const total = data.quota ? Math.max(data.quota, data.used) : Math.max(data.used, 1);
   if (data.quota) {
     parts.push({ name: "Свободно", value: data.free, color: "var(--disk-free)" });
@@ -5085,7 +5085,8 @@ function statsChart(parts, total, free, format, limits = false) {
 }
 
 function diskChart(data) {
-  const parts = data.users.map((u) => ({ name: u.name, value: u.used, color: userColor(u.id) }));
+  const parts = data.users.map((u) => ({ name: u.name, value: u.used, color: userColor(u.id) }))
+    .sort((a, b) => b.value - a.value);
   parts.push({ name: "Система и прочее", value: data.other, color: "var(--disk-other)" },
     { name: "Свободно", value: data.free, color: "var(--disk-free)" });
   return statsChart(parts, data.total, data.free, size);
@@ -5104,7 +5105,7 @@ function limitChart(title, period) {
   const scale = sum > used ? used / sum : 1;
   const parts = period.users.map((u) => ({
     name: u.name, value: u.used, sector: u.used * scale, left: u.left, color: userColor(u.id),
-  }));
+  })).sort((a, b) => b.value - a.value);
   parts.push({ name: "Остаток сети", sector: period.free, left: period.free, color: "var(--disk-free)" });
   section.append(statsChart(parts, 100, period.free, percent, true));
   if (sum > used) section.append(el("p", "muted",
