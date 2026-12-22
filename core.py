@@ -71,6 +71,7 @@ MODELS = {
 CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"]
 ENGINES = ("claude", "codex", "agy")
 ENGINE_NAMES = {"claude": "Claude", "codex": "ChatGPT", "agy": "Gemini"}
+COMPACT_COMMANDS = {"claude": "/compact", "codex": "/compact", "agy": "/compact"}  # Codex dispatches this via app-server.
 WINDOWS = ("five_hour", "seven_day")
 # Защитный предел: обычно ответ останавливают кнопкой «Стоп».
 # Строки stream-json с картинками и выводом инструментов длиннее лимита asyncio (64 КБ).
@@ -2064,7 +2065,7 @@ def agy_args(uid, meta, cwd, files, access, channel="web", raw=False):
         *agy_model_args(meta["model"], meta["effort"]),
     ]
     if raw:
-        args += ["--print", "/compact"]
+        args += ["--print", COMPACT_COMMANDS["agy"]]
     if meta["sid"]:
         args += ["--conversation", meta["sid"]]
     if files:
@@ -2084,11 +2085,11 @@ async def run(uid, meta, text, access, images=(), on_proc=lambda proc: None, cha
     rewind — флаги отката claude от rewind(): ответ заново на последний запрос.
     """
     cwd = workspace(uid, meta["id"])
-    if raw and text == "/compact" and meta["engine"] == "codex":
+    if raw and meta["engine"] == "codex" and text == COMPACT_COMMANDS["codex"]:
         async for event in codex_compact(uid, meta, cwd, on_proc):
             yield event
         return
-    if raw and text == "/compact" and meta["engine"] == "agy" and not meta["sid"]:
+    if raw and meta["engine"] == "agy" and text == COMPACT_COMMANDS["agy"] and not meta["sid"]:
         raise RuntimeError("Сжимать пока нечего")
     prompt = text if raw else file_prompt(cwd, handoff_prompt(uid, meta, text))
     images = fit_images(images)

@@ -11,7 +11,7 @@ const header = html.match(/<header>([\s\S]*?)<\/header>/)[1];
 assert.match(header, /id="new-chat"[\s\S]*id="chat-more"[\s\S]*id="chat-menu"/);
 const menu = header.match(/<div id="chat-menu"([\s\S]*?)<\/div>/)[1];
 assert.deepEqual([...menu.matchAll(/<\/svg>([^<]+)<\/button>/g)].map(m=>m[1]),
-  ['Поиск', 'Файлы', 'Поделиться', 'Сменить сеть', 'Важное', 'Архивировать', 'Удалить чат']);
+  ['Поиск', 'Файлы', 'Поделиться', 'Сменить сеть', 'Сжать', 'Важное', 'Архивировать', 'Удалить чат']);
 assert.match(menu, /<button id="chat-search-open" role="menuitem" aria-controls="chat-search">/);
 assert.match(menu, /id="chat-important" role="menuitemcheckbox" aria-checked="false"/);
 assert.match(menu, /id="delete" class="danger"/);

@@ -99,7 +99,8 @@ class Bot_(unittest.IsolatedAsyncioTestCase):
 
     async def press(self, data, message_id, user=500):
         self.seq += 1
-        message = Message.model_validate(dict(message_id=message_id, date=0, text="x",
+        # Telegram reserves date=0 for InaccessibleMessage in callback queries.
+        message = Message.model_validate(dict(message_id=message_id, date=1, text="x",
                                               chat=dict(id=user, type="private"),
                                               from_user=dict(id=999, is_bot=True, first_name="Bot")),
                                          context={"bot": self.bot})

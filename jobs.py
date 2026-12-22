@@ -211,15 +211,14 @@ def compact_due(uid, meta):
 
 
 async def compact(uid, meta, channel="web"):
-    """«Сжать беседу»: модель заменяет старую часть сессии кратким содержанием (claude —
-    /compact, codex — через app-server, см. core.codex_compact). Идёт как обычный ответ —
-    с лимитами подписки и событиями в ленте. Нельзя — Refused."""
+    """Сжатие контекста через механизм текущей сети, с событиями и лимитами обычного ответа."""
     if draining():
         raise Refused(503, UPDATING)
     if not core.chat_size(uid, meta)["context"]:
         raise Refused(400, "Сжимать пока нечего")
     data = check(uid, meta)
-    return await start(uid, meta, "/compact", data, channel=channel, shown={"kind": "compact", "ts": time.time()})
+    command = core.COMPACT_COMMANDS[meta["engine"]]
+    return await start(uid, meta, command, data, channel=channel, shown={"kind": "compact", "ts": time.time()})
 
 
 async def retry(uid, meta, text=None, channel="web"):

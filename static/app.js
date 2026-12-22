@@ -729,16 +729,35 @@ function showLimits() {
 
 let compactOffer = false;  // сессия открытой беседы больше порога сжатия
 
-$("#compact").onclick = async () => {
-  if (!confirm(`Сжать беседу? ${NAME[current.engine]} заменит старую часть разговора кратким содержанием — `
-    + "подробности оттуда модель забудет. Переписка на сайте останется.")) return;
+const compactRequests = new Set();
+
+function updateCompactButtons() {
+  const locked = !current || running || compactRequests.has(current.id) || (!!current.tg && !current.tg.moved);
+  $("#compact").disabled = $("#chat-compact").disabled = locked;
+}
+
+async function compactChat() {
+  const chat = current;
+  if (!chat || $("#chat-compact").disabled) return;
+  if (!confirm(`Сжать беседу? ${NAME[chat.engine]} заменит старую часть контекста кратким содержанием. Переписка на сайте сохранится.`)) return;
+  const generation = feedGen;
+  compactRequests.add(chat.id);
+  updateCompactButtons();
   try {
-    await api(`/api/chats/${current.id}/compact`, { method: "POST" });
-  } catch (err) { return alert(err.message); }
-  setRunning(true);
-  follow();
-  scrollDown(true);
-};
+    await api(`/api/chats/${chat.id}/compact`, { method: "POST" });
+    if (current?.id !== chat.id || feedGen !== generation) return;
+    setRunning(true);
+    follow();
+    scrollDown(true);
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    compactRequests.delete(chat.id);
+    updateCompactButtons();
+  }
+}
+
+$("#compact").onclick = $("#chat-compact").onclick = compactChat;
 
 // Размер беседы в шапке: главное — сессия модели, остальное в подсказке.
 async function showSize() {
@@ -753,7 +772,7 @@ async function showSize() {
     + (s.session > s.context ? ` (после последнего сжатия; файл целиком ${size(s.session)})` : "")
     + `\nЖурнал сайта: ${size(s.history)}\nФайлы беседы: ${size(s.files)}\nГолосовые: ${size(s.voice)}`;
   box.hidden = false;
-  // Сессия больше порога пользователя — предлагаем сжать (только Claude: Codex сжимает сам).
+  // Плашку предлагаем после достижения порога пользователя.
   compactOffer = s.compactable && s.limit > 0 && s.context > s.limit;
   $("#compact-text").textContent = `Беседа выросла до ${size(s.context)}`;
   $("#compact-bar").title = `Порог — ${size(s.limit)}. Модель перечитывает сессию на каждом ответе: `
@@ -2087,6 +2106,7 @@ function updateSend() {
 function setRunning(on) {
   running = on;
   updateSend();
+  updateCompactButtons();
   $("#compact-bar").hidden = on || !compactOffer;
   $("#feed > .thinking")?.remove();
   if (on) $("#feed").append(el("div", "thinking"));

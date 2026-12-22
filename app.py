@@ -486,8 +486,7 @@ def chat_size(chat: str, user=Depends(current_user)):
 
 @app.post("/api/chats/{chat}/compact")
 async def compact(chat: str, user=Depends(current_user)):
-    """«Сжать беседу»: claude заменяет старую часть сессии кратким содержанием (/compact).
-    Идёт как обычный ответ — с лимитами подписки и событиями в ленте."""
+    """Сжимает контекст текущей сессии ИИ, сохраняя переписку сайта."""
     meta = own_chat(user, chat)
     idle(user, chat)
     in_tg(meta)

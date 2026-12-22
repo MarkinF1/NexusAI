@@ -673,7 +673,7 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .image-styles-notes dd { margin: 4px 0 0; }
 #settings-back, #users-back { display: none; margin-left: -10px; }
 /* Обычный участник видит свои разделы настроек без блока администратора */
-#settings:not(.admin) .admin-nav { display: none; }
+#settings:not(.admin) :is(.admin-nav, .account-nav .side-group-title) { display: none; }
 /* Общие настройки: компактные карточки в едином стиле приложения */
 .general-settings { display: block; flex: 1; margin: 0; padding: 0 24px 24px; overflow-y: auto; }
 .general-settings > h3 { margin: 20px 0 4px; font-size: 20px; }
@@ -785,7 +785,7 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .account-sub { display: flex; flex-wrap: wrap; justify-content: center; align-items: baseline; gap: 0 5px; font-size: 13px; overflow-wrap: anywhere; line-height: 1.35; }
 .account-nav, .admin-nav { display: grid; gap: 4px; margin-top: 14px; }
 .side-group-title { margin: 0 0 4px 10px; font-size: 13px; color: var(--muted); font-weight: 500; }
-#settings.admin .account-nav { padding-top: 12px; border-top: 1px solid var(--line); }
+#settings.admin .account-nav { margin-top: 24px; padding-top: 12px; border-top: 1px solid var(--line); }
 .account-nav button, .admin-nav button {
   width: 100%; text-align: left; border-radius: var(--item-radius);
   border-color: transparent; background: none; padding: 8px 10px;
@@ -1021,7 +1021,6 @@ input:disabled + *, label:has(input:disabled) { opacity: .45; }
   .users-layout, #card, #users-card { flex-direction: column; }
   .users-side, #users-dialog .users-side { flex: 1; width: auto; border: 0; background: var(--sheet); padding: 16px; }
   .user-overview { flex: 1; width: auto; border: 0; background: var(--sheet); padding: 16px; }
-  .user-nav { padding: 6px 0 0; gap: 0; }
   .user-overview-actions { margin-top: 16px; }
   .account { padding: 0 0 18px; }
   .account-nav, .admin-nav { gap: 0; }
@@ -1038,6 +1037,7 @@ input:disabled + *, label:has(input:disabled) { opacity: .45; }
   #users-list button.active, .tabs button.active, .account-nav button.active, .admin-nav button.active { background: none; border-color: var(--line); font-weight: 400; }
   #card, #users-card { flex: 1; min-height: 0; }
   .tabs { width: auto; flex: 1; flex-direction: column; gap: 0; border: 0; padding: 4px 16px; }
+  .tabs.user-nav { flex: none; padding: 6px 0 0; }
   .panel { padding: 0 16px; }
   .panel > h3 { margin-top: 14px; }
 }
