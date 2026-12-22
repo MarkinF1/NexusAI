@@ -1088,7 +1088,7 @@ input:disabled + *, label:has(input:disabled) { opacity: .45; }
 
 #archived-chats { padding: 0; width: min(580px, calc(100vw - 24px)); max-height: min(740px, calc(100dvh - 24px)); }
 #archived-chats[open] { display: flex; flex-direction: column; }
-.archive-tools { grid-template-columns: minmax(0, 1fr) 44px auto; }
+.archive-tools { grid-template-columns: 44px minmax(0, 1fr) auto; }
 .archive-tools input { grid-column: auto; }
 #archives-status { padding: 6px 16px; }
 #archives-list { overflow-y: auto; margin: 0; padding: 4px 12px 12px; list-style: none; }
