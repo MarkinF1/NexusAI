@@ -584,14 +584,13 @@ async function start() {
 function showEmpty() {
   $("#title").textContent = "";
   const box = el("div", "empty");
-  box.append(el("p", "empty-eyebrow", "НОВАЯ БЕСЕДА"),
-    el("h2", "", "С кем поговорим?"),
-    el("p", "empty-intro", "Выберите помощника и начните с того, что вам важно."));
+  box.append(el("h2", "", "С кем поговорим?"),
+    el("p", "empty-intro", "Выберите помощника для новой беседы."));
   const list = el("div", "empty-engines");
   const descriptions = {
     claude: "Обсудить идею, разобраться в сложном или поработать с текстом.",
     codex: "Написать код, найти решение или поработать над проектом.",
-    agy: "Агент Google DeepMind: исследование, разработка, работа с файлами и субагенты.",
+    agy: "Исследовать тему, написать код или поработать с файлами.",
   };
   for (const engine of me.engines) {
     const b = el("button", "welcome-card");

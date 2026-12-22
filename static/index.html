@@ -13,9 +13,8 @@
 <meta name="apple-mobile-web-app-title" content="NexusAI">
 <meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="theme-color" content="#ffffff" media="(prefers-color-scheme: light)">
-<meta name="theme-color" content="#222225" media="(prefers-color-scheme: dark)">
+<meta name="theme-color" content="#202024" media="(prefers-color-scheme: dark)">
 <meta name="format-detection" content="telephone=no">
-<link rel="preload" href="vendor/fonts/golos-text-cyrillic-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="stylesheet" href="style.css?v=20261215-engine-tabs">
 <script src="vendor/marked.min.js" defer></script>
 <script src="vendor/purify.min.js" defer></script>
@@ -192,7 +191,7 @@
 
 <!-- Настройки. На телефоне — на весь экран и по шагам (data-level):
      список → разделы участника → раздел, с кнопкой «Назад». -->
-<dialog id="settings" class="wide" data-level="list">
+<dialog id="settings" class="wide" data-level="list" aria-labelledby="settings-title">
   <div class="dialog-bar">
     <button id="settings-back" class="icon" aria-label="Назад"><svg width="20" height="20"><use href="#i-back"/></svg></button>
     <h3 id="settings-title">Настройки</h3>
@@ -382,14 +381,14 @@
   <form method="dialog"><button value="ok" class="primary">Перенести</button><button value="">Отмена</button></form>
 </dialog>
 
-<dialog id="delete-chat">
-  <h3>Удалить беседу?</h3>
+<dialog id="delete-chat" aria-labelledby="delete-chat-title">
+  <h3 id="delete-chat-title">Удалить беседу?</h3>
   <p class="muted">История беседы удалится без возможности восстановления.</p>
   <label class="check"><input type="checkbox" id="delete-files"> Удалить файлы беседы</label>
   <p class="muted delete-hint" id="delete-hint"></p>
   <form method="dialog">
     <button value="ok" class="danger">Удалить</button>
-    <button value="">Отмена</button>
+    <button value="" autofocus>Отмена</button>
   </form>
 </dialog>
 
@@ -416,9 +415,9 @@
   </div>
 </dialog>
 
-<dialog id="library">
+<dialog id="library" aria-labelledby="library-title">
   <div class="dialog-bar">
-    <h3>Библиотека</h3>
+    <h3 id="library-title">Библиотека</h3>
     <form method="dialog"><button class="icon" aria-label="Закрыть"><svg width="20" height="20"><use href="#i-close"/></svg></button></form>
   </div>
   <div class="library-tools">
@@ -502,9 +501,9 @@
   <form method="dialog"><button value="">Отмена</button></form>
 </dialog>
 
-<dialog id="files">
+<dialog id="files" aria-labelledby="files-title">
   <div class="dialog-bar">
-    <h3>Файлы беседы</h3>
+    <h3 id="files-title">Файлы беседы</h3>
     <form method="dialog"><button class="icon" aria-label="Закрыть"><svg width="20" height="20"><use href="#i-close"/></svg></button></form>
   </div>
   <div class="library-tools">
@@ -537,7 +536,7 @@
   </div>
 </dialog>
 
-<dialog id="file-share">
+<dialog id="file-share" aria-labelledby="file-share-name">
   <h3 id="file-share-name"></h3>
   <p class="muted">Файл загружен. В меню «Поделиться» его можно сохранить в «Файлы» или открыть в другом приложении.</p>
   <form method="dialog"><button id="file-share-go">Поделиться…</button><button>Отмена</button></form>
