@@ -222,7 +222,10 @@ def workspace(uid, chat):
 
 # --- Беседы ---
 
-def save_chat(uid, meta):
+_chat_write_lock = threading.Lock()
+
+
+def _write_chat(uid, meta):
     path = chat_file(uid, meta["id"], ".json")
     os.makedirs(os.path.dirname(path), exist_ok=True)
     tmp = path + ".tmp"
@@ -230,6 +233,33 @@ def save_chat(uid, meta):
         json.dump(meta, f, ensure_ascii=False)
     os.replace(tmp, path)
     return meta
+
+
+def save_chat(uid, meta):
+    # A running job can hold metadata from before the latest visit or flag change.
+    with _chat_write_lock:
+        saved = load_chat(uid, meta["id"])
+        meta["last_accessed"] = saved["last_accessed"] if saved else meta.get("last_accessed", meta["updated"])
+        meta["important"] = saved["important"] if saved else meta.get("important", False)
+        return _write_chat(uid, meta)
+
+
+def set_chat_important(uid, chat, important):
+    with _chat_write_lock:
+        meta = load_chat(uid, chat)
+        if meta is None:
+            return False
+        meta["important"] = important
+        _write_chat(uid, meta)
+        return True
+
+
+def touch_chat(uid, chat):
+    with _chat_write_lock:
+        meta = load_chat(uid, chat)
+        if meta is not None:
+            meta["last_accessed"] = max(meta["last_accessed"], time.time())
+            _write_chat(uid, meta)
 
 
 def create_chat(uid, engine, model, effort=""):
@@ -246,7 +276,10 @@ def create_chat(uid, engine, model, effort=""):
 def load_chat(uid, chat):
     try:
         with open(chat_file(uid, chat, ".json"), encoding="utf-8") as f:
-            return json.load(f)
+            meta = json.load(f)
+        meta.setdefault("last_accessed", meta["updated"])
+        meta.setdefault("important", False)
+        return meta
     except (KeyError, OSError, ValueError):
         return None
 
@@ -582,11 +615,10 @@ def delete_chat(uid, meta, files=True):
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             except (OSError, subprocess.SubprocessError):
                 pass
-    for ext in (".json", ".jsonl", ".links.json"):
-        try:
-            os.remove(chat_file(uid, chat, ext))
-        except FileNotFoundError:
-            pass
+    with _chat_write_lock:
+        for ext in (".json", ".jsonl", ".links.json"):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(chat_file(uid, chat, ext))
 
 
 # --- Модели ---
@@ -2261,7 +2293,7 @@ def search(uid, query, limit=50):
         in_title = needle in title.casefold()
         if hits or in_title:
             found.append({"id": meta["id"], "title": title, "engine": meta["engine"], "hits": hits,
-                          "snippet": snippet, "updated": meta["updated"]})
+                          "snippet": snippet, "updated": meta["updated"], "important": meta["important"]})
         if len(found) >= limit:
             break
     return found
@@ -2398,6 +2430,12 @@ def delete_chat_files(uid, chat, paths):
 def chats_with(uid, path):
     """Беседы, в files/general которых лежит файл библиотеки path."""
     return [meta for meta in list_chats(uid) if path in links(uid, meta["id"]).values()]
+
+
+def touch_library_chats(uid, target):
+    relative = str(target.relative_to(Path(library(uid)).resolve()))
+    for meta in chats_with(uid, relative):
+        touch_chat(uid, meta["id"])
 
 
 def delete_library_file(uid, path):

@@ -24,6 +24,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
 
 import autoupdate
+import chat_archive
 import core
 import jobs
 import push
@@ -74,9 +75,14 @@ async def lifespan(app):
     await asyncio.to_thread(users.migrate)
     await asyncio.to_thread(autoupdate.reconcile)
     await asyncio.to_thread(core.refresh_engines)
+    await asyncio.to_thread(chat_archive.recover_all)
     poll = asyncio.create_task(usage.poll())
+    archive_poll = asyncio.create_task(chat_archive.poll())
     await restart_bot()
     yield
+    await stop_task(archive_poll)
+    if chat_archive.running:
+        await asyncio.gather(*chat_archive.running)
     await stop_task(poll)
     await stop_task(bot_task)
     core.stop_logins()
@@ -103,11 +109,22 @@ async def security_headers(request: Request, call_next):
     return response
 
 
-def current_user(request: Request):
-    user = users.by_token(request.cookies.get(COOKIE))
+async def current_user(request: Request):
+    user = await asyncio.to_thread(users.by_token, request.cookies.get(COOKIE))
     if not user:
         raise HTTPException(401, "Нужно войти")
-    return user
+    path = request.url.path
+    track = path.startswith("/api/chats/") or path.startswith("/api/library")
+    track = track or (path == "/api/chats" and request.method != "GET")
+    if track:
+        if user["id"] in jobs.archive_users:
+            raise HTTPException(409, jobs.ARCHIVE_BUSY)
+        if path.startswith("/api/chats/") and (user["id"], path.split("/")[3]) in chat_archive.manual_archives:
+            raise HTTPException(409, "Беседа переносится в архив.")
+        with jobs.account_activity(user["id"]):
+            yield user
+    else:
+        yield user
 
 
 def admin_user(user=Depends(current_user)):
@@ -302,7 +319,64 @@ def models(user=Depends(current_user)):
 def chats(user=Depends(current_user)):
     show = user["tg"] and user["tg"]["show"]
     return [{**m, "running": (user["id"], m["id"]) in jobs.jobs} for m in core.list_chats(user["id"])
-            if show or not jobs.in_tg(m)]
+            if (user["id"], m["id"]) not in chat_archive.manual_archives and (show or not jobs.in_tg(m))]
+
+
+@app.get("/api/chat-archives/available")
+def archives_available(user=Depends(current_user)):
+    return {"available": chat_archive.has_archives(user["id"])}
+
+
+@app.get("/api/chat-archives")
+def list_archives(user=Depends(current_user)):
+    return chat_archive.listing(user["id"])
+
+
+@app.post("/api/chat-archives/{chat}/archive", status_code=202)
+async def schedule_chat_archive(chat: str, user=Depends(current_user)):
+    own_chat(user, chat)
+    try:
+        return chat_archive.schedule_manual_archive(user["id"], chat)
+    except jobs.Refused as error:
+        raise HTTPException(error.status, str(error)) from None
+
+
+@app.delete("/api/chat-archives/{chat}/archive")
+async def cancel_chat_archive(chat: str, user=Depends(current_user)):
+    try:
+        chat_archive.cancel_manual_archive(user["id"], chat)
+    except jobs.Refused as error:
+        raise HTTPException(error.status, str(error)) from None
+    return {}
+
+
+@app.get("/api/chat-archives/{chat}/archive")
+async def chat_archive_status(chat: str, user=Depends(current_user)):
+    uid = user["id"]
+    if (uid, chat) in chat_archive.manual_archives:
+        return {"state": "pending"}
+    if core.CHAT_ID.fullmatch(chat) and chat_archive.record(chat_archive.archive_root(uid) / chat):
+        return {"state": "archived"}
+    return {"state": "active"}
+
+
+@app.post("/api/chat-archives/{chat}/restore", status_code=202)
+async def restore_chat(chat: str, user=Depends(current_user)):
+    try:
+        chat_archive.start_restore(user["id"], chat)
+    except jobs.Refused as error:
+        raise HTTPException(error.status, str(error)) from None
+    return {"state": "running"}
+
+
+@app.get("/api/chat-archives/{chat}/restore")
+def restore_status(chat: str, user=Depends(current_user)):
+    status = chat_archive.restorations.get(user["id"])
+    if status and status["id"] == chat:
+        return status
+    if core.load_chat(user["id"], chat):
+        return {"state": "done"}
+    raise HTTPException(404, "Восстановление не запущено.")
 
 
 class NewChat(BaseModel):
@@ -328,8 +402,10 @@ def get_chat(chat: str, user=Depends(current_user), before: int | None = None, l
 
 
 @app.post("/api/chats/{chat}/limits")
-async def refresh_chat_limits(chat: str, user=Depends(current_user)):
+async def refresh_chat_limits(chat: str, user=Depends(current_user), opened: bool = False):
     engine = own_chat(user, chat)["engine"]
+    if opened:
+        await asyncio.to_thread(core.touch_chat, user["id"], chat)
     if engine in users.available(users.settings(user["id"])) and not jobs.draining():
         await usage.refresh_for_chat(engine)
     return me(user)
@@ -393,7 +469,10 @@ def export(chat: str, user=Depends(current_user)):
 def search(q: str = "", user=Depends(current_user)):
     """Поиск по названиям бесед и тексту сообщений."""
     q = q.strip()
-    return core.search(user["id"], q) if len(q) >= 2 else []
+    if len(q) < 2:
+        return []
+    uid = user["id"]
+    return [chat for chat in core.search(uid, q) if (uid, chat["id"]) not in chat_archive.manual_archives]
 
 
 @app.get("/api/chats/{chat}/size")
@@ -417,6 +496,18 @@ async def compact(chat: str, user=Depends(current_user)):
     except jobs.Refused as e:
         raise HTTPException(e.status, str(e))
     return {}
+
+
+class ChatImportance(BaseModel):
+    important: bool
+
+
+@app.put("/api/chats/{chat}/important")
+def change_chat_importance(chat: str, body: ChatImportance, user=Depends(current_user)):
+    own_chat(user, chat)
+    if not core.set_chat_important(user["id"], chat, body.important):
+        raise HTTPException(404, "Нет такой беседы")
+    return {"important": body.important}
 
 
 class ChatChange(BaseModel):
@@ -598,6 +689,7 @@ def voice_file(chat: str, vid: str, user=Depends(current_user)):
         if path.is_file():
             # FileResponse отвечает и на Range: без этого Safari не играет звук.
             media = next(t for t, e in VOICE_TYPES.items() if e == ext)
+            core.touch_chat(user["id"], chat)
             return FileResponse(path, media_type=media)
     raise HTTPException(404, "Нет такого голосового")
 
@@ -692,8 +784,10 @@ def chat_file_target(user, chat, path):
 
 
 @app.get("/api/chats/{chat}/file")
-def get_file(chat: str, path: str, user=Depends(current_user)):
+def get_file(chat: str, path: str, user=Depends(current_user), thumbnail: bool = False):
     target = chat_file_target(user, chat, path)
+    if not thumbnail:
+        core.touch_chat(user["id"], chat)
     return FileResponse(target, filename=target.name)
 
 
@@ -718,7 +812,7 @@ def preview_response(user, target):
     except thumbs.Unsupported:
         raise HTTPException(415, "Нет предпросмотра")
     return FileResponse(path, media_type="application/pdf",
-                        headers={"Cache-Control": "private, max-age=31536000, immutable"})
+                        headers={"Cache-Control": "private, no-cache"})
 
 
 @app.get("/api/chats/{chat}/thumb")
@@ -728,7 +822,9 @@ def chat_thumb(chat: str, path: str, user=Depends(current_user), size: int = thu
 
 @app.get("/api/chats/{chat}/preview")
 def chat_preview(chat: str, path: str, user=Depends(current_user)):
-    return preview_response(user, chat_file_target(user, chat, path))
+    response = preview_response(user, chat_file_target(user, chat, path))
+    core.touch_chat(user["id"], chat)
+    return response
 
 
 class FilePaths(BaseModel):
@@ -791,12 +887,17 @@ def library_thumb(path: str, user=Depends(current_user), size: int = thumbs.SIZE
 
 @app.get("/api/library/preview")
 def library_preview(path: str, user=Depends(current_user)):
-    return preview_response(user, library_target(user, path))
+    target = library_target(user, path)
+    response = preview_response(user, target)
+    core.touch_library_chats(user["id"], target)
+    return response
 
 
 @app.get("/api/library/file")
-def library_file(path: str, download: bool = False, user=Depends(current_user)):
+def library_file(path: str, download: bool = False, user=Depends(current_user), thumbnail: bool = False):
     target = library_target(user, path)
+    if download or not thumbnail:
+        core.touch_library_chats(user["id"], target)
     if download:
         return FileResponse(target, filename=target.name)
     # Просмотр в браузере: файлы делают модели и приходят из сети. sandbox не даёт
@@ -1147,6 +1248,8 @@ def delete_user(uid: int, user=Depends(admin_user)):
     editable_account(uid, user)
     if any(owner == uid for owner, _ in jobs.jobs):
         raise HTTPException(409, "У пользователя идёт ответ")
+    if uid in jobs.archive_users:
+        raise HTTPException(409, jobs.ARCHIVE_BUSY)
     users.delete(uid)
     shutil.rmtree(core.user_dir(uid), ignore_errors=True)
     return {}

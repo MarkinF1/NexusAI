@@ -13,6 +13,7 @@ import os
 import shutil
 import threading
 import time
+from pathlib import Path
 
 import core
 import settings
@@ -380,9 +381,12 @@ def disk(uid):
     ponytail: обход на каждый запрос; кэшировать, если папки станут большими.
     """
     sizes, seen = {}, set()
-    for part in ("claude", "codex-home", "agy", "chats", "data"):
+    for part in ("claude", "codex-home", "agy", "chats", "voice", "archive", "data"):
         total = 0
-        for current, _, names in os.walk(os.path.join(core.user_dir(uid), part)):
+        for current, dirs, names in os.walk(os.path.join(core.user_dir(uid), part)):
+            if part == "archive" and current == os.path.join(core.user_dir(uid), part):
+                # Working copies are temporary and do not count against the user's quota.
+                dirs[:] = [d for d in dirs if core.CHAT_ID.fullmatch(d)]
             for name in names:
                 try:
                     info = os.lstat(os.path.join(current, name))
@@ -523,7 +527,7 @@ def _file_kind(filename):
 def user_storage(uid, quota=0):
     """Занятое место одного пользователя с разбивкой по типам данных (жёсткие ссылки учитываются один раз)."""
     root = core.user_dir(uid)
-    buckets = {"sessions": 0, "images": 0, "documents": 0, "media": 0, "voice": 0, "other": 0, "cache": 0}
+    buckets = {"sessions": 0, "images": 0, "documents": 0, "media": 0, "voice": 0, "archives": 0, "other": 0, "cache": 0}
     seen = set()
 
     def count_file(path):
@@ -542,6 +546,11 @@ def user_storage(uid, quota=0):
         for current, _, names in os.walk(os.path.join(root, part)):
             for name in names:
                 buckets["sessions"] += count_file(os.path.join(current, name))
+    for directory in Path(root, "archive").glob("*"):
+        if core.CHAT_ID.fullmatch(directory.name):
+            for current, _, names in os.walk(directory):
+                for name in names:
+                    buckets["archives"] += count_file(os.path.join(current, name))
     for current, _, names in os.walk(os.path.join(root, "voice")):
         for name in names:
             buckets["voice"] += count_file(os.path.join(current, name))
@@ -563,6 +572,7 @@ def user_storage(uid, quota=0):
         ("documents", "Документы"),
         ("media", "Аудио и видео"),
         ("voice", "Голосовые сообщения"),
+        ("archives", "Архивные чаты"),
         ("other", "Прочие файлы"),
         ("cache", "Миниатюры и служебное"),
     ]

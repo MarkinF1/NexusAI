@@ -151,6 +151,8 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 }
 #chats > a + a { margin-top: 6px; }
 #chats a span { flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#chats a .important-flag { flex: none; display: inline-flex; color: var(--danger); }
+.important-flag svg { width: 16px; height: 16px; fill: currentColor; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
 #chats a:hover { background: var(--soft); }
 #chats a.active { background: color-mix(in srgb, var(--engine) var(--active-tint), transparent); font-weight: 500; }
 #chats a.running::after { content: ""; flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--engine); animation: pulse 1.4s ease-in-out infinite; }
@@ -216,6 +218,7 @@ button.link:hover { color: var(--ink); text-decoration: underline; text-underlin
 #chat-menu { min-width: 206px; }
 #chat-menu button { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 8px 14px; }
 #chat-menu svg { width: 19px; height: 19px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+#chat-important[aria-checked="true"] .chat-flag { color: var(--danger); fill: currentColor; }
 #title {
   flex: 1; margin: 0; font-size: 17px; cursor: pointer;
   white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
@@ -1054,3 +1057,37 @@ input:disabled + *, label:has(input:disabled) { opacity: .45; }
   border: 2px dashed var(--engine); border-radius: 14px; background: color-mix(in srgb, var(--sheet) 88%, transparent);
   color: var(--engine); font-weight: 500; pointer-events: none;
 }
+
+
+#archived-chats { padding: 0; width: min(580px, calc(100vw - 24px)); max-height: min(740px, calc(100dvh - 24px)); }
+#archived-chats[open] { display: flex; flex-direction: column; }
+.archive-tools { grid-template-columns: minmax(0, 1fr) 40px auto; }
+.archive-tools input { grid-column: auto; }
+#archives-status { padding: 6px 16px; }
+#archives-list { overflow-y: auto; margin: 0; padding: 4px 12px 12px; list-style: none; }
+.archive-row { width: 100%; display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 4px 10px; text-align: left; margin-bottom: 4px; background: var(--paper); }
+.archive-row:hover { background: var(--soft); }
+.archive-row[aria-pressed="true"] { background: color-mix(in srgb, var(--engine) 19%, var(--paper)); }
+.archive-row .muted { grid-column: 1; grid-row: 2; font-size: .85em; }
+.archive-name { overflow-wrap: anywhere; }
+.archive-size { grid-column: 2; grid-row: 1 / span 2; align-self: center; white-space: nowrap; }
+.archive-empty { padding: 10px; }
+#archives-selection { flex-wrap: wrap; }
+#archives-restore { margin-left: auto; }
+
+
+#archive-notice {
+  display: grid; grid-template-columns: minmax(4em, 1fr) minmax(0, auto) minmax(4em, 1fr);
+  align-items: center; gap: 12px; flex: none; margin: 0 16px max(12px, env(safe-area-inset-bottom)); padding: 8px 12px;
+  color: var(--ink); background: var(--raised); border: 1px solid var(--line); border-radius: var(--panel-radius);
+}
+#archive-notice[hidden] { display: none; }
+#archive-notice-text { text-align: center; }
+#archive-cancel { justify-self: end; padding: 8px; }
+.archive-countdown {
+  position: relative; display: grid; place-items: center; width: 40px; height: 40px;
+  font-variant-numeric: tabular-nums;
+}
+.archive-countdown svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke-width: 2.5; }
+.archive-timer-track { stroke: var(--line); }
+#archive-timer-ring { stroke: var(--engine); stroke-dasharray: 100; stroke-linecap: round; }

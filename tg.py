@@ -98,7 +98,7 @@ class Access(BaseMiddleware):
                 await (event.answer(LINK_HINT, show_alert=True) if callback else message.answer(LINK_HINT))
                 return
             data.update(who=who, owner=who and who["id"])
-            return await handler(event, data)
+            return await self.handle_account(handler, event, data)
         if not who:
             return  # чужие в группе: молчим
         if not message.chat.is_forum:
@@ -111,7 +111,15 @@ class Access(BaseMiddleware):
                 await message.answer("Для подключения группы отправьте /start.")
             return
         data.update(who=who, owner=owner)
-        return await handler(event, data)
+        return await self.handle_account(handler, event, data)
+
+    async def handle_account(self, handler, event, data):
+        uid = data["owner"]
+        if uid in jobs.archive_users:
+            await event.answer(jobs.ARCHIVE_BUSY)
+            return
+        with jobs.account_activity(uid):
+            return await handler(event, data)
 
 
 dp.message.outer_middleware(Access())
@@ -379,6 +387,7 @@ async def on_session_pick(call: CallbackQuery, owner):
         await call.answer("Беседы больше нет")
         return
     set_current(owner, meta["id"])
+    core.touch_chat(owner, meta["id"])
     await edit(call, *sessions_page(owner, call.message, 0))
     await call.answer(f"Переключил на «{meta['title'] or 'новую'}»")
 
@@ -601,8 +610,11 @@ async def respond(message, owner, text, attachments=()):
         await message.answer(str(e))
         return
     async with locks[(owner, meta["id"])]:
-        meta = core.load_chat(owner, meta["id"]) or meta  # пока ждали, беседу могли перенести
-        if not jobs.in_tg(meta):
+        if owner in jobs.archive_users:
+            await message.answer(jobs.ARCHIVE_BUSY)
+            return
+        meta = core.load_chat(owner, meta["id"])
+        if not meta or not jobs.in_tg(meta):
             await message.answer(MOVED)
             return
         voiced = [p for p in attachments if p.voice or p.audio]

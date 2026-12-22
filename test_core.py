@@ -496,6 +496,60 @@ class Library(unittest.TestCase):
         with open(os.path.join(cwd, "files", folder, name), "wb") as f:
             f.write(body)
 
+    def test_last_accessed(self):
+        uid = 361
+        owner = {"id": uid, "tg": None}
+        meta = core.create_chat(uid, "claude", "sonnet")
+        chat = meta["id"]
+        original = meta["updated"]
+        self.assertEqual(meta.pop("last_accessed"), original)
+        pathlib.Path(core.chat_file(uid, chat, ".json")).write_text(json.dumps(meta))
+        self.assertEqual(core.load_chat(uid, chat)["last_accessed"], original)
+        self.put(core.workspace(uid, chat), "for_user", "report.svg")
+        core.finish(uid, chat, True)
+        second = core.create_chat(uid, "claude", "sonnet")
+        app.library(owner)
+        app.list_files(chat, owner)
+        app.get_chat(chat, owner)
+        app.library_file("report.svg", user=owner, thumbnail=True)
+        app.get_file(chat, "files/general/report.svg", owner, thumbnail=True)
+        self.assertEqual(core.load_chat(uid, chat)["last_accessed"], original)
+        with unittest.mock.patch("users.available", return_value={}), unittest.mock.patch("app.me"):
+            asyncio.run(app.refresh_chat_limits(chat, owner))
+            self.assertEqual(core.load_chat(uid, chat)["last_accessed"], original)
+            asyncio.run(app.refresh_chat_limits(chat, owner, opened=True))
+        opened = core.load_chat(uid, chat)["last_accessed"]
+        self.assertGreater(opened, original)
+        core.save_chat(uid, {**meta, "title": "Изменено"})
+        self.assertEqual(core.load_chat(uid, chat)["last_accessed"], opened)
+        for access in (lambda: app.get_file(chat, "files/general/report.svg", owner),
+                       lambda: app.library_file("report.svg", False, owner),
+                       lambda: app.library_file("report.svg", True, owner)):
+            access()
+            latest = core.load_chat(uid, chat)
+            self.assertGreater(latest["last_accessed"], opened)
+            self.assertEqual(latest["updated"], original)
+            self.assertEqual(latest["title"], "Изменено")
+            opened = latest["last_accessed"]
+        self.assertEqual(core.list_chats(uid)[0], second)
+        with self.assertRaises(HTTPException):
+            app.library_file("missing.txt", user=owner)
+        self.assertEqual(core.load_chat(uid, chat)["last_accessed"], opened)
+
+    def test_library_preview_touches_only_linked_chats(self):
+        uid = 362
+        first, second, unrelated = [core.create_chat(uid, "claude", "sonnet") for _ in range(3)]
+        self.put(core.workspace(uid, first["id"]), "for_user", "shared.docx")
+        core.finish(uid, first["id"], True)
+        target = pathlib.Path(core.library(uid)) / "shared.docx"
+        os.link(target, pathlib.Path(core.workspace(uid, second["id"])) / "files/general/shared.docx")
+        core.shelve(uid, second["id"])
+        with unittest.mock.patch("app.preview_response"):
+            app.library_preview("shared.docx", {"id": uid})
+        for linked in (first, second):
+            self.assertGreater(core.load_chat(uid, linked["id"])["last_accessed"], linked["last_accessed"])
+        self.assertEqual(core.load_chat(uid, unrelated["id"]), unrelated)
+
     def test_shelve_and_delete(self):
         a, b = core.create_chat(30, "claude", "sonnet"), core.create_chat(30, "claude", "sonnet")
         cwd_a, cwd_b = core.workspace(30, a["id"]), core.workspace(30, b["id"])

@@ -1,6 +1,7 @@
 """Идущие ответы: проверки, запуск модели и журнал беседы. Общие для сайта и бота."""
 import asyncio
 import collections
+import contextlib
 import json
 import logging
 import mimetypes
@@ -47,6 +48,20 @@ class Job:
 
 
 # Один ответ на беседу за раз: одна сессия CLI не переживёт два параллельных --resume.
+archive_users = set()
+account_requests = collections.Counter()
+
+
+@contextlib.contextmanager
+def account_activity(uid):
+    account_requests[uid] += 1
+    try:
+        yield
+    finally:
+        account_requests[uid] -= 1
+        if not account_requests[uid]:
+            del account_requests[uid]
+ARCHIVE_BUSY = "Выполняется архивирование или восстановление бесед. Повторите позже."
 jobs = {}  # (uid, chat) -> Job
 watchers = collections.Counter()  # (uid, chat) -> открытые вкладки с этой беседой
 notify = None  # async (uid, text): бот Telegram, если запущен
@@ -182,7 +197,7 @@ def save_busy():
     try:
         tmp = BUSY + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "jobs": len(jobs), "transcribing": sum(transcribing.values())}, f)
+            json.dump({"pid": os.getpid(), "jobs": len(jobs) + len(archive_users), "transcribing": sum(transcribing.values())}, f)
         os.replace(tmp, BUSY)
     except OSError:
         log.exception("busy.json")

@@ -130,7 +130,7 @@ function viewChatFile(path, f) {
   const base = `/api/chats/${current.id}`, q = `?path=${encodeURIComponent(path)}`;
   const v = `&v=${f?.mtime ? Math.round(f.mtime * 1000) : Date.now()}`;  // копии на сервере — по версии файла
   viewFile({ name: baseName(path), url: `${base}/file${q}`, large: `${base}/thumb${q}&size=1600${v}`,
-    preview: `${base}/preview${q}${v}`, size: f?.size });
+    preview: `${base}/preview${q}&view=1${v}`, size: f?.size });
 }
 
 async function shareFile(url, name, { markdown = false } = {}) {
@@ -470,6 +470,7 @@ document.addEventListener("visibilitychange", () => {
     }
   } else {
     if (me) {
+      refreshArchiveButton();
       api("/api/models").then((fresh) => {
         models = fresh;
         if (current) showHeader();
@@ -479,6 +480,8 @@ document.addEventListener("visibilitychange", () => {
       const id = resumeChat;
       resumeChat = null;
       if (current?.id === id) openChat(id);
+    } else if (current && !$("#main").hidden) {
+      refreshMe(false, current.id, true).catch(() => {});
     }
   }
 });
@@ -760,10 +763,10 @@ async function showSize() {
 
 let meRefreshGen = 0;
 
-async function refreshMe(refreshCatalog = true, chat = null) {
+async function refreshMe(refreshCatalog = true, chat = null, opened = false) {
   const generation = ++meRefreshGen;
   const [user, availableModels] = await Promise.all([
-    chat ? api(`/api/chats/${chat}/limits`, { method: "POST" }) : api("/api/me"),
+    chat ? api(`/api/chats/${chat}/limits${opened ? "?opened=true" : ""}`, { method: "POST" }) : api("/api/me"),
     refreshCatalog ? api("/api/models").catch(() => null) : Promise.resolve(null),
   ]);
   if (generation !== meRefreshGen || user.id !== me?.id) return;
@@ -825,6 +828,7 @@ async function showSearch(q) {
     const a = el("a", "found" + (c.id === current?.id ? " active" : ""));
     a.append(logo(c.engine), marked_(c.title, q));
     a.lastChild.className = "";
+    if (c.important) a.append(importantFlag());
     if (c.snippet) a.append(marked_(c.snippet, q));
     a.title = c.hits ? `Совпадений в сообщениях: ${c.hits}` : "Совпадение в названии";
     a.dataset.engine = c.engine;
@@ -1027,15 +1031,24 @@ function showFound(q) {
   return true;
 }
 
+function importantFlag() {
+  const flag = el("span", "important-flag");
+  flag.title = "Важная беседа";
+  flag.innerHTML = '<svg class="chat-flag" role="img" aria-label="Важная беседа"><use href="#i-flag"/></svg>';
+  return flag;
+}
+
 async function loadChats() {
   const q = $("#search").value.trim();
   if (q.length >= 2) return showSearch(q);
   searchGen++;
   const list = await api("/api/chats");
+  refreshArchiveButton();
   const nav = $("#chats");
   nav.replaceChildren(...list.map((c) => {
     const a = el("a", (c.id === current?.id ? "active" : "") + (c.running ? " running" : ""));
     a.append(logo(c.engine), el("span", "", c.title || "Новая беседа"));
+    if (c.important) a.append(importantFlag());
     if (c.tg && !c.tg.moved) a.append(tgIcon());
     a.title = c.running ? "Отвечает" : "";
     a.dataset.engine = c.engine;
@@ -1047,6 +1060,153 @@ async function loadChats() {
 }
 
 // Один выбор сети для боковой панели и кнопки в открытой беседе.
+async function refreshArchiveButton() {
+  const button = $("#archived-chats-open");
+  if (!button) return;
+  try {
+    const { available } = await api("/api/chat-archives/available");
+    button.hidden = !available;
+  } catch {}
+}
+
+const archiveDialog = $("#archived-chats");
+if (archiveDialog) {
+  const search = $("#archives-search");
+  const sort = $("#archives-sort");
+  const select = $("#archives-select");
+  const list = $("#archives-list");
+  const status = $("#archives-status");
+  const all = $("#archives-all");
+  const clear = $("#archives-clear");
+  const restore = $("#archives-restore");
+  const close = $("#archives-close");
+  const picked = new Set();
+  const names = new Intl.Collator("ru", { numeric: true, sensitivity: "base" });
+  const orders = [
+    ["Дата создания — сначала новые", (a, b) => b.created - a.created],
+    ["Дата создания — сначала старые", (a, b) => a.created - b.created],
+    ["Название — от А до Я", (a, b) => names.compare(a.title, b.title)],
+    ["Название — от Я до А", (a, b) => names.compare(b.title, a.title)],
+    ["Размер — сначала большие", (a, b) => b.size - a.size],
+    ["Размер — сначала маленькие", (a, b) => a.size - b.size],
+  ];
+  for (const [index, [label]] of orders.entries()) {
+    const option = el("option", "", label);
+    option.value = index;
+    sort.append(option);
+  }
+  let items = [], selecting = false, busy = false;
+
+  function message(text, error = false) {
+    status.hidden = !text;
+    status.textContent = text;
+    status.classList.toggle("error", error);
+    status.classList.toggle("disk-loading", busy && !error);
+  }
+
+  function shown() {
+    const query = search.value.trim().toLocaleLowerCase("ru");
+    return items.filter(item => item.title.toLocaleLowerCase("ru").includes(query))
+      .sort(orders[Number(sort.value) || 0][1]);
+  }
+
+  function renderArchives() {
+    const visible = shown();
+    sort.title = orders[Number(sort.value) || 0][0];
+    select.textContent = selecting ? "Готово" : "Выбрать";
+    select.setAttribute("aria-pressed", String(selecting));
+    $("#archives-selection").hidden = !selecting;
+    all.disabled = busy || !visible.some(item => !picked.has(item.id));
+    clear.disabled = busy || !picked.size;
+    restore.disabled = busy || !picked.size;
+    close.disabled = search.disabled = sort.disabled = busy;
+    select.disabled = busy || !items.length;
+    list.replaceChildren(...visible.map(item => {
+      const row = el("li");
+      const button = el("button", "archive-row");
+      button.type = "button";
+      button.disabled = busy;
+      button.append(el("span", "archive-name", item.title),
+        el("span", "muted", when(item.created)), el("span", "archive-size", size(item.size)));
+      if (selecting) button.setAttribute("aria-pressed", String(picked.has(item.id)));
+      button.onclick = () => {
+        if (!selecting) return restoreArchives([item]);
+        if (picked.has(item.id)) picked.delete(item.id);
+        else picked.add(item.id);
+        renderArchives();
+      };
+      row.append(button);
+      return row;
+    }));
+    if (!busy && !visible.length) {
+      list.append(el("li", "archive-empty muted", items.length ? "По этому названию ничего не найдено." : "Архивных чатов пока нет."));
+    }
+  }
+
+  async function restoreArchives(requested) {
+    if (busy || !requested.length) return;
+    busy = true;
+    renderArchives();
+    let last = null, failed = false;
+    try {
+      for (const item of requested) {
+        message(`Распаковываем «${item.title}»…`);
+        const path = `/api/chat-archives/${item.id}/restore`;
+        await api(path, { method: "POST" });
+        for (;;) {
+          await new Promise(resolve => setTimeout(resolve, 750));
+          const result = await api(path);
+          if (result.state === "error") throw new Error(result.message);
+          if (result.state === "done") break;
+        }
+        items = items.filter(archive => archive.id !== item.id);
+        picked.delete(item.id);
+        last = item.id;
+      }
+    } catch (error) {
+      failed = true;
+      message(error.message, true);
+    } finally {
+      busy = false;
+      renderArchives();
+      refreshArchiveButton();
+    }
+    if (!failed && last) {
+      archiveDialog.close();
+      await openChat(last);
+    } else if (last) {
+      loadChats().catch(() => {});
+    }
+  }
+
+  $("#archived-chats-open").onclick = async () => {
+    search.value = "";
+    sort.value = "0";
+    selecting = false;
+    picked.clear();
+    items = [];
+    busy = true;
+    archiveDialog.showModal();
+    message("Загружаем архивные чаты…");
+    renderArchives();
+    try {
+      items = await api("/api/chat-archives");
+      message("");
+    } catch (error) {
+      message(error.message, true);
+    } finally {
+      busy = false;
+      renderArchives();
+    }
+  };
+  archiveDialog.addEventListener("cancel", event => { if (busy) event.preventDefault(); });
+  search.oninput = sort.onchange = renderArchives;
+  select.onclick = () => { selecting = !selecting; picked.clear(); renderArchives(); };
+  all.onclick = () => { for (const item of shown()) picked.add(item.id); renderArchives(); };
+  clear.onclick = () => { picked.clear(); renderArchives(); };
+  restore.onclick = () => restoreArchives(items.filter(item => picked.has(item.id)));
+}
+
 function fillEngineMenu(menu) {
   menu.replaceChildren(...(me.engines.length ? me.engines.map((engine) => {
     const b = el("button");
@@ -1118,7 +1278,7 @@ let chatOpenGen = 0;
 let chatRequest = null;
 let historyBefore = null, historyLoading = null;
 
-async function openChat(id, found, { refreshChats = true, prefetched = null, request = null } = {}) {
+async function openChat(id, found, { refreshChats = true, prefetched = null, request = null, background = false } = {}) {
   const opening = ++chatOpenGen;
   chatRequest?.abort();
   request = chatRequest = request || new AbortController();
@@ -1173,10 +1333,10 @@ async function openChat(id, found, { refreshChats = true, prefetched = null, req
   if (waiting) {
     $("#feed").append(transcribingNode());
     const gen = feedGen;
-    setTimeout(() => { if (current?.id === id && feedGen === gen) openChat(id); }, 2500);
+    setTimeout(() => { if (current?.id === id && feedGen === gen) openChat(id, undefined, { background: true }); }, 2500);
   }
   showHeader();
-  refreshMe(false, id).catch(() => {});
+  refreshMe(false, id, !background && !document.hidden).catch(() => {});
   const inTg = !!current.tg && !current.tg.moved;
   $("#composer").hidden = inTg;
   $("#tg-bar").hidden = !inTg;
@@ -1345,6 +1505,7 @@ function showHeader() {
   effort.value = current.effort;
   $("#pick").hidden = false;
   $("#chat-actions").hidden = false;
+  $("#chat-important").setAttribute("aria-checked", String(Boolean(current.important)));
   effort.hidden = !levels.length;
   showLimits();
   // Модель беседы из Telegram меняют в боте, пока её не перенесли.
@@ -1358,6 +1519,138 @@ async function change(fields) {
   } catch (err) { alert(err.message); }
   showHeader();
 }
+
+let archiveNotice = null;
+const archiveCancel = $("#archive-cancel");
+
+function leaveArchivedChat() {
+  chatRequest?.abort();
+  chatOpenGen++;
+  feedGen++;
+  chatSearch.close();
+  pauseVoice();
+  stream?.close();
+  stream = null;
+  resumeChat = null;
+  stopEdit(true);
+  lastChat("");
+  try { history.replaceState(null, "", location.pathname + location.search); } catch {}
+  current = null;
+  compactOffer = false;
+  setRunning(false);
+  for (const id of ["chat-actions", "pick", "chat-size", "composer", "tg-bar"]) {
+    $("#" + id).hidden = true;
+  }
+  delete $("#chat").dataset.engine;
+  showLimits();
+  showEmpty();
+}
+
+function drawArchiveNotice(item, now) {
+  if (archiveNotice !== item) return;
+  const seconds = Math.max(0, (item.deadline - now) / 1000);
+  $("#archive-timer-number").textContent = Math.ceil(seconds);
+  $("#archive-timer-ring").style.strokeDashoffset = String(100 * (1 - seconds / item.duration));
+  if (seconds > 0) requestAnimationFrame(next => drawArchiveNotice(item, next));
+  else {
+    archiveCancel.disabled = true;
+    archiveCancel.hidden = true;
+  }
+}
+
+function dismissArchiveNotice(item) {
+  if (archiveNotice !== item) return;
+  archiveNotice = null;
+  $("#archive-notice").hidden = true;
+}
+
+async function watchManualArchive(item) {
+  try {
+    await new Promise(resolve => setTimeout(resolve, Math.max(0, item.deadline - performance.now())));
+    while (!item.cancelled) {
+      const { state } = await api(item.path);
+      if (item.cancelled) return;
+      if (state !== "pending") {
+        if (state !== "archived") alert("Не удалось перенести чат в архив.");
+        break;
+      }
+      await new Promise(resolve => setTimeout(resolve, 750));
+    }
+  } catch (error) {
+    if (!item.cancelled) alert(error.message);
+  } finally {
+    dismissArchiveNotice(item);
+    loadChats().catch(() => {});
+    refreshArchiveButton();
+    refreshDisk();
+  }
+}
+
+$("#chat-archive").onclick = async () => {
+  const button = $("#chat-archive");
+  const chat = current;
+  if (!chat) return;
+  button.disabled = true;
+  try {
+    const path = `/api/chat-archives/${chat.id}/archive`;
+    const { remaining, duration } = await api(path, { method: "POST" });
+    if (current?.id === chat.id) leaveArchivedChat();
+    for (const link of $("#chats").querySelectorAll("a")) {
+      if (link.hash === "#" + chat.id) link.remove();
+    }
+    loadChats().catch(() => {});
+    const now = performance.now();
+    const item = { chatId: chat.id, path, duration, deadline: now + remaining * 1000, cancelled: false };
+    archiveNotice = item;
+    $("#archive-notice").hidden = false;
+    archiveCancel.hidden = false;
+    archiveCancel.disabled = false;
+    drawArchiveNotice(item, now);
+    watchManualArchive(item);
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
+
+archiveCancel.onclick = async () => {
+  const item = archiveNotice;
+  if (!item) return;
+  archiveCancel.disabled = true;
+  try {
+    await api(item.path, { method: "DELETE" });
+    item.cancelled = true;
+    dismissArchiveNotice(item);
+    if (!await openChat(item.chatId)) await loadChats();
+  } catch (error) {
+    if (archiveNotice === item) {
+      archiveCancel.disabled = performance.now() >= item.deadline;
+      alert(error.message);
+    }
+  }
+};
+
+$("#chat-important").onclick = async () => {
+  const chat = current;
+  if (!chat) return;
+  const button = $("#chat-important");
+  button.disabled = true;
+  try {
+    const { important } = await api(`/api/chats/${chat.id}/important`, {
+      method: "PUT", json: { important: !chat.important },
+    });
+    if (current?.id === chat.id) {
+      current.important = important;
+      button.setAttribute("aria-checked", String(important));
+    }
+    await loadChats();
+  } catch (error) {
+    alert(error.message);
+  } finally {
+    button.disabled = false;
+  }
+};
 
 $("#model").onchange = (e) => change({ model: e.target.value });
 $("#effort").onchange = (e) => change({ effort: e.target.value });
@@ -1406,6 +1699,7 @@ $("#delete-chat").onclose = async () => {
 function side(open) {
   $("#side").classList.toggle("open", open);
   $("#scrim").hidden = !open;
+  if (open) refreshArchiveButton();
 }
 $("#menu").onclick = () => side(true);
 $("#scrim").onclick = () => side(false);
@@ -1810,7 +2104,7 @@ function follow() {
       $("#title").textContent = ev.title;
       loadChats();
     }
-    if (ev.kind === "engine_changed") { events.close(); stream = null; openChat(chat); return; }
+    if (ev.kind === "engine_changed") { events.close(); stream = null; openChat(chat, undefined, { background: true }); return; }
     render(ev);
     count++;
     scrollDown();
@@ -1830,7 +2124,7 @@ function follow() {
     if (stream !== events) return;
     events.close();
     stream = null;
-    setTimeout(() => { if (current?.id === chat) openChat(chat); }, 3000);
+    setTimeout(() => { if (current?.id === chat) openChat(chat, undefined, { background: true }); }, 3000);
   };
 }
 
@@ -2465,7 +2759,7 @@ async function sendVoiceDraft(draft) {
   const show = visible();
   clearVoiceDraft(draft);
   if (!show) return;
-  if (result.replayed || feedGen !== gen) return openChat(chat);
+  if (result.replayed || feedGen !== gen) return openChat(chat, undefined, { background: true });
   result.events.forEach((event) => render(event));
   count += result.events.length;
   scrollDown();
@@ -2594,7 +2888,7 @@ const IMAGE = /\.(png|jpe?g|gif|webp|avif|bmp|heic|heif|tiff?|svg)$/i;
 // мегабайты оригиналов. SVG и так лёгкий — он показывается как есть. v= — время
 // изменения: пока файл тот же, миниатюра берётся из кэша браузера.
 function thumbUrl(base, path, mtime, original) {
-  if (/\.svg$/i.test(path)) return original;
+  if (/\.svg$/i.test(path)) return original + "&thumbnail=true";
   return `${base}/thumb?path=${encodeURIComponent(path)}&v=${Math.round((mtime || 0) * 1000)}`;
 }
 
@@ -2936,7 +3230,7 @@ $("#chat-transfer-confirm").onclose = async () => {
     if (dialog.dataset.chatId === chatId) dialog.close();
     // The operation succeeded even if a later UI refresh fails.
     models = await api("/api/models");
-    if (current?.id === chatId) await openChat(chatId);
+    if (current?.id === chatId) await openChat(chatId, undefined, { background: true });
     await loadChats();
     await refreshMe();
   } catch (err) {
@@ -2984,7 +3278,7 @@ const library = fileBrowser("library", {
       e.preventDefault();
       const q = `?path=${encodeURIComponent(f.path)}`, v = `&v=${Math.round(f.mtime * 1000)}`;
       viewFile({ name, url: libraryUrl(f.path), download: libraryUrl(f.path, true),
-        large: `/api/library/thumb${q}&size=1600${v}`, preview: `/api/library/preview${q}${v}`, size: f.size });
+        large: `/api/library/thumb${q}&size=1600${v}`, preview: `/api/library/preview${q}&view=1${v}`, size: f.size });
     };
     fillTile(open, name, thumbUrl("/api/library", f.path, f.mtime, libraryUrl(f.path)));
     const chats = el("div", "file-chats");
@@ -4676,12 +4970,21 @@ function formatAutoUpdate(conf) {
 
 let autoUpdateState = null;
 
-function openAutoUpdateDialog(currentConf, onSaved, onCancel) {
+function openAutoUpdateDialog(param, onSaved, onCancel) {
+  const currentConf = param.value;
+  const archiving = param.name === "chat_archive";
   const dialog = $("#autoupdate-dialog");
   if (!dialog) return;
   const days = new Set(currentConf?.days || []);
   const hours = new Set((currentConf?.hours || []).map(Number));
-  autoUpdateState = { days, hours, saved: false, onSaved, onCancel };
+  autoUpdateState = { name: param.name, days, hours, saved: false, onSaved, onCancel };
+  $("#autoupdate-dialog-title").textContent = param.title;
+  $("#autoupdate-about").textContent = param.about + " Время сервера.";
+  $("#archive-age-row").hidden = !archiving;
+  const age = $("#archive-age");
+  age.disabled = !archiving;
+  age.required = archiving;
+  age.value = currentConf?.inactive_days ?? 30;
 
   const errEl = $("#autoupdate-error");
   const saveBtn = $("#autoupdate-save");
@@ -4748,12 +5051,14 @@ if ($("#autoupdate-form")) $("#autoupdate-form").onsubmit = async (e) => {
   if (saveBtn) saveBtn.disabled = true;
   if (errEl) { errEl.textContent = ""; errEl.hidden = true; }
   try {
-    await api("/api/settings", { method: "PUT", json: { auto_update: { enabled: true, days, hours } } });
+    const schedule = { enabled: true, days, hours };
+    if (st.name === "chat_archive") schedule.inactive_days = Number($("#archive-age").value);
+    await api("/api/settings", { method: "PUT", json: { [st.name]: schedule } });
     st.saved = true;
     $("#autoupdate-dialog")?.close();
     st.onSaved?.();
   } catch (err) {
-    if (errEl) { errEl.textContent = err.message || "Не удалось сохранить автообновление"; errEl.hidden = false; }
+    if (errEl) { errEl.textContent = err.message || "Не удалось сохранить расписание"; errEl.hidden = false; }
     if (saveBtn) saveBtn.disabled = false;
   }
 };
@@ -4765,26 +5070,26 @@ function autoUpdateSection(param) {
   const label = el("label", "check autoupdate-check");
   const input = el("input");
   input.type = "checkbox";
-  input.id = "autoupdate-toggle";
+  input.id = param.name === "chat_archive" ? "archive-toggle" : "autoupdate-toggle";
   input.checked = !!conf.enabled;
   label.append(input, param.title || "Автообновление");
   head.append(label);
   if (conf.enabled) {
     const edit = el("button", "", "Изменить расписание");
     edit.type = "button";
-    edit.onclick = () => openAutoUpdateDialog(conf, () => openGeneral(), null);
+    edit.onclick = () => openAutoUpdateDialog(param, () => openGeneral(), null);
     head.append(edit);
   }
   input.onchange = async () => {
     if (input.checked) {
-      openAutoUpdateDialog(conf, () => openGeneral(), () => { input.checked = !!conf.enabled; });
+      openAutoUpdateDialog(param, () => openGeneral(), () => { input.checked = !!conf.enabled; });
       return;
     }
     input.disabled = true;
     try {
       await api("/api/settings", {
         method: "PUT",
-        json: { auto_update: { enabled: false, days: conf.days || [], hours: conf.hours || [] } },
+        json: { [param.name]: { ...conf, enabled: false } },
       });
       await openGeneral();
     } catch (err) {
@@ -4795,7 +5100,8 @@ function autoUpdateSection(param) {
   };
   section.append(head);
   const schedule = formatAutoUpdate(conf);
-  section.append(el("small", "muted", schedule ? `Расписание: ${schedule}` : (param.about || "")));
+  const ageLabel = conf.inactive_days ? ` · Дней без обращений — ${conf.inactive_days}` : "";
+  section.append(el("small", "muted", schedule ? schedule + ageLabel : (param.about || "")));
   return section;
 }
 
@@ -4810,6 +5116,7 @@ async function openGeneral() {
   document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "general-open"));
   const form = el("form", "general-settings");
   const autoParam = list.find((p) => p.type === "auto_update");
+  const archiveParam = list.find((p) => p.type === "chat_archive");
   form.append(el("h3", "", "Настройки системы"),
     el("p", "muted", "Хранятся в data/settings.json и применяются сразу, без перезапуска."));
   const changed = {};
@@ -4824,7 +5131,7 @@ async function openGeneral() {
   bar.hidden = true;
 
   for (const p of list) {
-    if (p.type === "auto_update") continue;
+    if (p.type === "auto_update" || p.type === "chat_archive") continue;
     const row = el("label", "setting");
     row.title = p.name;  // техническое имя — в подсказке, на экране русское название
     let input;
@@ -4913,7 +5220,11 @@ async function openGeneral() {
 
   // 4. Беседы и лимиты
   const chatNodes = take(["timeout", "compact_mb", "usage_refresh"]);
-  if (chatNodes.length) form.append(makeCard("Беседы и лимиты", chatNodes, "cols-3"));
+  if (chatNodes.length || archiveParam) {
+    const chatCard = makeCard("Беседы и лимиты", chatNodes, "cols-3");
+    if (archiveParam) chatCard.append(autoUpdateSection(archiveParam));
+    form.append(chatCard);
+  }
 
   // 5. Голосовые и Telegram
   const voiceNodes = take(["stt_model", "stt_lang"]);
