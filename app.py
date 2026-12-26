@@ -27,6 +27,7 @@ import autoupdate
 import chat_archive
 import core
 import jobs
+import limit_refresh
 import push
 import session_files
 import site_skills as shared_skills
@@ -76,10 +77,13 @@ async def lifespan(app):
     await asyncio.to_thread(autoupdate.reconcile)
     await asyncio.to_thread(core.refresh_engines)
     await asyncio.to_thread(chat_archive.recover_all)
+    refreshers = [asyncio.create_task(limit_refresh.worker(engine)) for engine in core.ENGINES]
     poll = asyncio.create_task(usage.poll())
     archive_poll = asyncio.create_task(chat_archive.poll())
     await restart_bot()
     yield
+    for task in refreshers:
+        await stop_task(task)
     await stop_task(archive_poll)
     if chat_archive.running:
         await asyncio.gather(*chat_archive.running)
@@ -193,6 +197,7 @@ def me(user=Depends(current_user)):
     avail = users.available(data)
     spent = usage.summary(user["id"], data)
     return {**user, "engines": list(avail), "tg_bot": tg.bot_name,
+            "server_time": core.server_time(),
             "prefs": users.prefs(user["id"]),
             "show_chat_limits": data["show_chat_limits"],
             "disk": {"used": None, "quota": data["quota_mb"] * 2 ** 20},
@@ -1022,7 +1027,7 @@ async def save_settings(body: dict, user=Depends(admin_user)):
 @app.get("/api/engines")
 def engine_statuses(user=Depends(admin_user)):
     """Все поддерживаемые сети: установка, вход и настоящий пробный ответ."""
-    return core.engine_statuses()
+    return [{**item, "refresh": limit_refresh.status(item["engine"])} for item in core.engine_statuses()]
 
 
 @app.post("/api/engines/{engine}/check")
@@ -1047,7 +1052,7 @@ async def engine_logout(engine: str, user=Depends(admin_user)):
         raise HTTPException(404, "Неизвестная нейросеть")
     if engine in core.engine_logouts:
         raise HTTPException(409, "Выход из аккаунта уже выполняется")
-    if any(job.engine == engine for job in jobs.jobs.values()):
+    if engine in jobs.refreshing or any(job.engine == engine for job in jobs.jobs.values()):
         raise HTTPException(409, "Дождитесь завершения ответов этой сети")
     core.engine_logouts.add(engine)
     try:
@@ -1070,7 +1075,7 @@ def engine_install(engine: str, user=Depends(admin_user)):
 
 @app.post("/api/engines/{engine}/update")
 def engine_update(engine: str, user=Depends(admin_user)):
-    if any(job.engine == engine for job in jobs.jobs.values()):
+    if engine in jobs.refreshing or any(job.engine == engine for job in jobs.jobs.values()):
         raise HTTPException(409, "Дождитесь завершения ответов этой сети")
     try:
         return core.installers.start(engine, update=True)

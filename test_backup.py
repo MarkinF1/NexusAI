@@ -118,10 +118,11 @@ class Backup(unittest.TestCase):
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute("INSERT INTO users VALUES (123,'added now','new hash')")
         connection.commit()
-        self.run_backup("./backups", "-o", "backup1.tar.gz")
+        self.run_backup("./backups", "-o", "backup1.tar.gz", env={**self.env, "TZ": "Europe/Moscow"})
         archive=Path(self.temp.name)/"backups/backup1.tar.gz"
         with tarfile.open(archive) as tar:
             manifest=json.load(tar.extractfile("manifest.json"))
+            self.assertTrue(manifest["created_at"].endswith("+03:00"))
             self.assertEqual(manifest["counts"]["users"],4)
             dbfile=Path(self.temp.name)/"wal-restored.db"
             dbfile.write_bytes(tar.extractfile("data/nexus.db").read())

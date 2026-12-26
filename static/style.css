@@ -734,6 +734,21 @@ dialog.wide[open] { display: flex; flex-direction: column; }
   margin-top: 12px; padding: 14px; background: var(--paper);
   border-radius: var(--item-radius); gap: 8px;
 }
+.general-settings .limit-refresh input[type=checkbox] { width: 16px; flex: none; }
+.refresh-body { display: grid; gap: 10px; min-width: 0; }
+.refresh-editor { display: flex; gap: 8px; flex-wrap: wrap; }
+.refresh-editor input {
+  min-width: 0; flex: 1 1 110px; background: var(--raised); border-color: var(--line);
+  color: var(--ink); text-align: center; font-variant-numeric: tabular-nums;
+}
+.refresh-editor button { flex: 1 0 auto; color: var(--engine); }
+.refresh-slots { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+.refresh-slots button { font-size: 14px; font-variant-numeric: tabular-nums; }
+.limit-refresh .autoupdate-chip { padding: 9px 0; position: relative; }
+.limit-refresh .scheduled::after {
+  content: ""; position: absolute; bottom: 3px; left: calc(50% - 2px); width: 4px; height: 4px;
+  background: currentColor; border-radius: 50%;
+}
 .engine-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .engine-head strong { font-size: 15.5px; }
 .engine-state .state { font-size: 12px; font-weight: 500; color: var(--muted); padding: 2px 9px; border-radius: 99px; background: var(--soft); }

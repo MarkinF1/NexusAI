@@ -92,6 +92,15 @@ FILE_TOOLS = "Bash,Read,Write,Edit,Glob,Grep,NotebookEdit,WebFetch,WebSearch"
 CHAT_ID = re.compile(r"[0-9a-f]{32}")
 
 
+def server_time():
+    """Часовой пояс сервера для календарей и браузера. MSK годится лишь для подписей."""
+    zone = os.environ.get("TZ", "/etc/localtime").removeprefix(":")
+    if os.path.isabs(zone):
+        zone = os.path.realpath(zone).partition("/zoneinfo/")[2]
+    local = time.localtime()
+    return {"zone": zone, "offset": local.tm_gmtoff, "label": local.tm_zone}
+
+
 # --- Папки пользователя ---
 
 def creds_freshness(path):
@@ -577,6 +586,22 @@ def chat_size(uid, meta):
             "voice": tree_size(voice_dir(uid, chat))}
 
 
+def delete_single_session(engine, home, sid):
+    """Файлы одной сессии Claude или Gemini в заданном профиле CLI."""
+    if engine == "claude":
+        pattern = os.path.join(home, "projects", "*", glob.escape(sid))
+        for path in glob.glob(pattern + ".jsonl"):
+            os.remove(path)
+        for path in glob.glob(pattern):
+            shutil.rmtree(path, ignore_errors=True)
+    elif engine == "agy":
+        app_data = os.path.join(home, ".gemini", "antigravity-cli")
+        for path in glob.glob(os.path.join(app_data, "conversations", glob.escape(sid) + ".*")):
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+        shutil.rmtree(os.path.join(app_data, "brain", sid), ignore_errors=True)
+
+
 def delete_chat(uid, meta, files=True):
     """files — удалить и файлы беседы из библиотеки. Иначе они остаются там, включая
     ещё не обработанные вложения и неотданные файлы модели."""
@@ -596,18 +621,8 @@ def delete_chat(uid, meta, files=True):
     for engine, sid in sessions:
         if not sid:
             continue
-        if engine == "claude":
-            pattern = os.path.join(claude_home(uid), "projects", "*", glob.escape(sid))
-            for path in glob.glob(pattern + ".jsonl"):
-                os.remove(path)
-            for path in glob.glob(pattern):
-                shutil.rmtree(path, ignore_errors=True)
-        elif engine == "agy":
-            app_data = os.path.join(agy_home(uid), ".gemini", "antigravity-cli")
-            for path in glob.glob(os.path.join(app_data, "conversations", glob.escape(sid) + ".*")):
-                with contextlib.suppress(FileNotFoundError):
-                    os.remove(path)
-            shutil.rmtree(os.path.join(app_data, "brain", sid), ignore_errors=True)
+        if engine in ("claude", "agy"):
+            delete_single_session(engine, claude_home(uid) if engine == "claude" else agy_home(uid), sid)
         elif CODEX_BIN:
             # codex delete is local; an unavailable CLI must not block chat deletion.
             try:
@@ -678,6 +693,13 @@ def rescan_and_check(engine):
         if engine in _engine_states:
             _engine_states[engine].update(upd)
     return state
+
+
+def claude_service_home():
+    folder = os.path.join(DATA, "engine", "claude")
+    os.makedirs(folder, exist_ok=True)
+    link_creds(os.path.join(folder, ".credentials.json"), HOST_CREDS)
+    return folder
 
 
 def codex_service_home():
@@ -1126,7 +1148,7 @@ def _clear_engine_creds(engine):
     root = Path(DATA).resolve()
     users = [path for path in (root / "users").glob("[0-9]*") if path.name.isascii() and path.name.isdecimal()]
     if engine == "claude":
-        copies = [path / "claude/.credentials.json" for path in users]
+        copies = [path / "claude/.credentials.json" for path in users] + [root / "engine/claude/.credentials.json"]
     elif engine == "codex":
         copies = [path / "codex-home/auth.json" for path in users] + [root / "engine/codex/auth.json"]
     else:

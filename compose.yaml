@@ -29,6 +29,7 @@ services:
     volumes:
       - data:/data
       - home:/home/nexus
+      - /etc/localtime:/etc/localtime:ro
     healthcheck:
       test: [CMD, python, /app/docker/entrypoint.py, health]
       interval: 15s

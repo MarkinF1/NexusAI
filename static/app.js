@@ -624,8 +624,39 @@ function size(n) {
   return (i ? n.toFixed(1) : n) + " " + units[i];
 }
 
+// Один форматтер на список файлов/чатов. При обновлении профиля учитываем смену пояса.
+function serverFormatter(locale, options) {
+  let clock, formatter, shift;
+  return ms => {
+    if (!formatter || clock !== me?.server_time) {
+      clock = me?.server_time;
+      formatter = null;
+      shift = 0;
+      if (clock?.zone) {
+        try {
+          formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone: clock.zone });
+        } catch (error) {
+          if (!(error instanceof RangeError)) throw error;
+        }
+      }
+      if (!formatter) {
+        // Если у сервера только файл /etc/localtime или браузер не знает зону,
+        // применяем смещение сервера ровно один раз, независимо от зоны устройства.
+        shift = (clock?.offset ?? 0) * 1000;
+        formatter = new Intl.DateTimeFormat(locale, { ...options, timeZone: clock ? "UTC" : undefined });
+      }
+    }
+    return formatter.format(ms + shift);
+  };
+}
+
+const serverDateTime = serverFormatter("ru", { dateStyle: "short", timeStyle: "short" });
+const serverFileDate = serverFormatter("ru", { day: "2-digit", month: "2-digit", year: "2-digit" });
+const serverReset = serverFormatter("ru", { day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit" });
+const serverHour = serverFormatter("en-GB", { hour: "2-digit", minute: "2-digit", hourCycle: "h23" });
+
 function when(ts) {
-  return ts ? new Date(ts * 1000).toLocaleString("ru", { dateStyle: "short", timeStyle: "short" }) : "—";
+  return ts ? serverDateTime(ts * 1000) : "—";
 }
 
 function meter(name, remaining, text) {
@@ -710,9 +741,7 @@ function showLimits() {
   if (diskFull) warnings.push("Память закончилась: новые файлы загрузить не получится.");
   $("#limits").replaceChildren(...(windows && me.show_chat_limits !== false ? Object.keys(WINDOW).map((w) => {
     const x = windows[w];
-    const reset = x.resets_at ? new Date(x.resets_at * 1000).toLocaleString("ru", {
-      day: "2-digit", month: "2-digit", hour: "2-digit", minute: "2-digit",
-    }) : "неизвестен";
+    const reset = x.resets_at ? serverReset(x.resets_at * 1000) : "неизвестен";
     const remaining = remainingPercent(x.share);
     const row = meter(`${WINDOW[w]} · сброс ${reset}`, remaining, `Осталось ${percent(remaining)}`);
     row.title = `${limitText(x)}.`;
@@ -3325,7 +3354,7 @@ const library = fileBrowser("library", {
     if (iosApp) {
       get.onclick = (e) => { e.preventDefault(); shareFile(libraryUrl(f.path, true), name); };
     }
-    const day = new Date(f.mtime * 1000).toLocaleDateString("ru", { day: "2-digit", month: "2-digit", year: "2-digit" });
+    const day = serverFileDate(f.mtime * 1000);
     const info = el("span", "", `${size(f.size)} · ${day}`);
     info.title = when(f.mtime);
     sub.append(info, get);
@@ -4986,6 +5015,126 @@ const AUTOUPDATE_DAYS = [
   ["sun", "Вс"],
 ];
 
+function limitRefreshField(item, param, value, onChange) {
+  const conf = JSON.parse(JSON.stringify(value));
+  const card = el("div", "setting engine-default limit-refresh");
+  const label = el("label", "check");
+  const toggle = el("input");
+  toggle.type = "checkbox";
+  toggle.checked = conf.enabled;
+  label.append(toggle, el("span", "setting-name", "Автообновление лимитов"));
+  const body = el("div", "refresh-body");
+  const mode = el("select");
+  mode.setAttribute("aria-label", "Как обновлять лимиты");
+  for (const [key, name] of [["interval", "Каждые 5 часов"], ["daily", "Ежедневно"], ["weekly", "Еженедельно"]]) {
+    const option = el("option", "", name);
+    option.value = key;
+    mode.append(option);
+  }
+  mode.value = conf.mode;
+  const hint = el("small", "muted");
+  const calendar = el("div", "refresh-body");
+  const days = el("div", "autoupdate-grid autoupdate-days");
+  const slots = el("div", "refresh-slots");
+  const editor = el("div", "refresh-editor");
+  const time = el("input");
+  time.type = "time";
+  time.setAttribute("aria-label", "Время обновления");
+  const add = el("button", "", "Добавить");
+  add.type = "button";
+  const status = el("small", "muted");
+  status.setAttribute("aria-live", "polite");
+  editor.append(time, add);
+  calendar.append(days, editor, slots);
+  body.append(mode, hint, calendar, el("small", "muted", param.about), status);
+  card.append(label, body);
+
+  let day = AUTOUPDATE_DAYS.find(([key]) => conf.weekly[key]?.length)?.[0] || "mon";
+  const weekly = () => conf.mode === "weekly";
+  const values = () => weekly() ? conf.weekly[day] || [] : conf.daily;
+  function showSlots() {
+    if (!time.disabled) time.value = serverHour(Date.now() + 3600000);
+    days.hidden = !weekly();
+    for (const button of days.children) {
+      const active = button.dataset.day === day;
+      button.setAttribute("aria-pressed", String(active));
+      button.classList.toggle("on", active);
+      button.classList.toggle("scheduled", !!conf.weekly[button.dataset.day]?.length);
+    }
+    slots.replaceChildren();
+    if (!values().length) slots.append(el("small", "muted", "Время пока не добавлено"));
+    for (const slot of values()) {
+      const remove = el("button", "", slot + "  ×");
+      remove.type = "button";
+      remove.setAttribute("aria-label", "Убрать " + slot);
+      remove.onclick = () => setTimes(values().filter(t => t !== slot));
+      slots.append(remove);
+    }
+    add.disabled = !time.value || values().includes(time.value);
+  }
+  function setTimes(times) {
+    if (!weekly()) conf.daily = times;
+    else if (times.length) conf.weekly[day] = times;
+    else delete conf.weekly[day];
+    sync();
+  }
+  for (const [key, title] of AUTOUPDATE_DAYS) {
+    const button = el("button", "autoupdate-chip", title);
+    button.type = "button";
+    button.dataset.day = key;
+    button.onclick = () => { day = key; showSlots(); };
+    days.append(button);
+  }
+  time.oninput = () => { add.disabled = !time.value || values().includes(time.value); };
+  time.onkeydown = e => { if (e.key === "Enter") { e.preventDefault(); add.click(); } };
+  add.onclick = () => setTimes([...values(), time.value].sort());
+  function sync() {
+    conf.enabled = toggle.checked;
+    conf.mode = mode.value;
+    body.hidden = !conf.enabled;
+    calendar.hidden = conf.mode === "interval";
+    time.disabled = body.hidden || calendar.hidden;
+    hint.textContent = calendar.hidden
+      ? "После сохранения отправим «Привет». Первый повтор — при сбросе лимита, затем каждые 5 ч 1 мин."
+      : "Время сервера" + (item.refresh?.zone ? " (" + item.refresh.zone + ")" : "") +
+        ". При создании сессии отправим «Привет».";
+    showSlots();
+    conf.weekly = Object.fromEntries(AUTOUPDATE_DAYS.flatMap(([key]) =>
+      conf.weekly[key] ? [[key, conf.weekly[key]]] : []));
+    const dirty = JSON.stringify(conf) !== JSON.stringify(param.value);
+    status.hidden = dirty;
+    card.classList.toggle("changed", dirty);
+    onChange(dirty ? conf : null);
+  }
+  toggle.onchange = mode.onchange = sync;
+  sync();
+
+  function showStatus(state) {
+    if (!state || !param.value.enabled) return;
+    const lines = [];
+    if (state.last_at) lines.push("Последнее обновление — " + state.last_at);
+    if (!item.available) lines.push("Ожидаем подключения сети");
+    else if (state.running) lines.push("Обновляем…");
+    else {
+      if (state.error) lines.push(state.error);
+      if (state.retry_at) lines.push("Повторная проверка — " + state.retry_at);
+      else if (state.next_at) lines.push("Следующий запуск — " + state.next_at);
+      else if (!state.error) lines.push("Настраиваем расписание…");
+    }
+    status.textContent = lines.join(" · ") + (state.zone ? " (" + state.zone + ")" : "");
+    if (!item.available) return;
+    setTimeout(async () => {
+      if (!card.isConnected || card.closest("dialog:not([open])") || body.hidden || status.hidden) return;
+      try {
+        const items = await api("/api/engines");
+        showStatus(items.find(x => x.engine === item.engine)?.refresh);
+      } catch { /* При повторном открытии получим актуальное состояние. */ }
+    }, state.running || !state.next_at && !state.error ? 3000 : 60000);
+  }
+  showStatus(item.refresh);
+  return card;
+}
+
 function formatAutoUpdate(conf) {
   if (!conf?.enabled || !conf.days?.length || !conf.hours?.length) return "";
   const dayLabels = AUTOUPDATE_DAYS.filter(([k]) => conf.days.includes(k)).map(([, label]) => label);
@@ -5004,7 +5153,8 @@ function openAutoUpdateDialog(param, onSaved, onCancel) {
   const hours = new Set((currentConf?.hours || []).map(Number));
   autoUpdateState = { name: param.name, days, hours, saved: false, onSaved, onCancel };
   $("#autoupdate-dialog-title").textContent = param.title;
-  $("#autoupdate-about").textContent = param.about + " Время сервера.";
+  const zone = me?.server_time?.label;
+  $("#autoupdate-about").textContent = param.about + (zone ? ` Время сервера (${zone}).` : " Время сервера.");
   $("#archive-age-row").hidden = !archiving;
   const age = $("#archive-age");
   age.disabled = !archiving;
@@ -5132,11 +5282,11 @@ function autoUpdateSection(param) {
 
 // Общие настройки сервиса (data/settings.json). Форма строится по списку с сервера
 // и компактно группируется по тематическим карточкам.
-async function openGeneral() {
+async function openGeneral(checkEngines = true) {
   let list, engineStates;
   try { [list, engineStates] = await Promise.all([api("/api/settings"), api("/api/engines")]); }
   catch (e) { alert(e.message); return; }
-  startEngineChecks(engineStates);
+  if (checkEngines) startEngineChecks(engineStates);
   card = null;
   document.querySelectorAll(".account-nav button, .admin-nav button, #users-list button").forEach((b) => b.classList.toggle("active", b.id === "general-open"));
   const form = el("form", "general-settings");
@@ -5156,7 +5306,7 @@ async function openGeneral() {
   bar.hidden = true;
 
   for (const p of list) {
-    if (p.type === "auto_update" || p.type === "chat_archive" ||
+    if (p.type === "auto_update" || p.type === "chat_archive" || p.type === "limit_refresh" ||
         ["claude_model", "codex_model", "agy_model"].includes(p.name)) continue;
     const row = el("label", "setting");
     row.title = p.name;  // техническое имя — в подсказке, на экране русское название
@@ -5238,7 +5388,7 @@ async function openGeneral() {
   if (updateNodes.length) form.append(makeCard("Обновление системы", updateNodes));
 
   // 2. Нейросети и обновления CLI (прямой потомок form с классом engine-settings)
-  form.append(engineSettings(engineStates, (item) => {
+  function modelField(item) {
     const name = item.engine + "_model";
     const row = el("label", "setting engine-default");
     row.append(el("span", "setting-name", "Модель по умолчанию"));
@@ -5268,6 +5418,18 @@ async function openGeneral() {
     };
     row.append(select);
     return row;
+  }
+  form.append(engineSettings(engineStates, item => {
+    const model = modelField(item);
+    const param = list.find(p => p.name === item.engine + "_limit_refresh");
+    if (!param) return model;
+    const fields = el("div");
+    fields.append(model, limitRefreshField(item, param, valueOf(param.name), value => {
+      if (value) changed[param.name] = value;
+      else delete changed[param.name];
+      bar.hidden = !Object.keys(changed).length;
+    }));
+    return fields;
   }));
 
   // 4. Беседы и лимиты
@@ -5302,7 +5464,7 @@ async function openGeneral() {
   form.onsubmit = async (e) => {
     e.preventDefault();
     try { await api("/api/settings", { method: "PUT", json: changed }); } catch (err) { alert(err.message); return; }
-    await openGeneral();  // значения после сохранения — как их понял сервер
+    await openGeneral(false);  // Перечитать настройки без дополнительных пробных сообщений всем сетям.
     refreshMe();  // могли поменяться сети или бот Telegram
   };
   $("#card").replaceChildren(form);

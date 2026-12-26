@@ -96,6 +96,7 @@ class ContainerTests(unittest.TestCase):
         self.assertIn("systempaths=unconfined", compose)
         self.assertIn("home:/home/nexus", compose)
         self.assertIn("data:/data", compose)
+        self.assertIn("/etc/localtime:/etc/localtime:ro", compose)
         self.assertEqual((HERE / "compose.auth.yaml").read_text().count("create_host_path: false"), 2)
 
     @unittest.skipUnless(shutil.which("bash"), "Bash is required")

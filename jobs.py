@@ -179,6 +179,7 @@ def room(uid, data, incoming):
                                "или попросите администратора увеличить лимит.")
 
 
+refreshing = set()  # сети с активным служебным обновлением лимитов
 transcribing = collections.Counter()  # (uid, chat) -> сколько голосовых сейчас расшифровывается
 
 # Обновление без обрыва (update.sh): пока лежит DRAIN, новые ответы не начинаются, а
@@ -197,7 +198,8 @@ def save_busy():
     try:
         tmp = BUSY + ".tmp"
         with open(tmp, "w", encoding="utf-8") as f:
-            json.dump({"pid": os.getpid(), "jobs": len(jobs) + len(archive_users), "transcribing": sum(transcribing.values())}, f)
+            json.dump({"pid": os.getpid(), "jobs": len(jobs) + len(archive_users) + len(refreshing),
+                       "transcribing": sum(transcribing.values())}, f)
         os.replace(tmp, BUSY)
     except OSError:
         log.exception("busy.json")

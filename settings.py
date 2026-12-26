@@ -9,7 +9,9 @@
 """
 import json
 import os
+import re
 import threading
+from copy import deepcopy
 from dataclasses import dataclass, field
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -35,7 +37,7 @@ class Parameter:
     @property
     def kind(self):
         if isinstance(self.default, dict):
-            return self.name
+            return "limit_refresh" if self.name.endswith("_limit_refresh") else self.name
         if isinstance(self.default, list):
             return "list"
         return "int" if isinstance(self.default, int) else "str"
@@ -55,6 +57,8 @@ class Parameter:
     def convert(self, value, strict=True):
         """Значение к типу параметра; не подходит — ValueError с понятным текстом.
         strict=False — без сверки с каталогом (при запуске его ещё нет)."""
+        if self.kind == "limit_refresh":
+            return refresh_schedule(value, self.title)
         if self.kind in ("auto_update", "chat_archive"):
             if not isinstance(value, dict):
                 raise ValueError(f"«{self.title}»: ожидается объект настроек")
@@ -173,6 +177,36 @@ AGY_MODEL = Parameter(
     "", ("NEXUS_AGY_MODEL",), options=agy_catalog)
 # Модель по умолчанию для новой беседы каждой сети.
 DEFAULT_MODEL = {"claude": CLAUDE_MODEL, "codex": CODEX_MODEL, "agy": AGY_MODEL}
+LIMIT_REFRESH = {
+    engine: Parameter(f"{engine}_limit_refresh", f"Автообновление лимитов {name}",
+                      "Служебное сообщение расходует лимит подписки.",
+                      {"enabled": False, "mode": "interval", "daily": [], "weekly": {}})
+    for engine, name in (("claude", "Claude"), ("codex", "ChatGPT"), ("agy", "Gemini"))
+}
+
+
+def refresh_schedule(value, title):
+    def times(raw):
+        if not isinstance(raw, list) or not all(
+                isinstance(t, str) and re.fullmatch(r"(?:[01][0-9]|2[0-3]):[0-5][0-9]", t) for t in raw):
+            raise ValueError(f"«{title}»: укажите время в формате ЧЧ:ММ")
+        return sorted(dict.fromkeys(raw))
+
+    if not isinstance(value, dict) or type(value.get("enabled")) is not bool:
+        raise ValueError(f"«{title}»: ожидается настройка включения")
+    mode = value.get("mode", "interval")
+    if mode not in ("interval", "daily", "weekly"):
+        raise ValueError(f"«{title}»: неизвестный режим")
+    daily = times(value.get("daily", []))
+    week = value.get("weekly", {})
+    if not isinstance(week, dict) or any(day not in AUTO_UPDATE_DAYS for day in week):
+        raise ValueError(f"«{title}»: неверный день недели")
+    weekly = {day: slots for day in AUTO_UPDATE_DAYS if (slots := times(week.get(day, [])))}
+    if value["enabled"] and ((mode == "daily" and not daily) or (mode == "weekly" and not weekly)):
+        raise ValueError(f"«{title}»: добавьте хотя бы одно время")
+    return {"enabled": value["enabled"], "mode": mode, "daily": daily, "weekly": weekly}
+
+
 TIMEOUT = Parameter(
     "timeout", "Предел одного ответа, секунд",
     "Сколько может идти один ответ, прежде чем сайт его остановит. Обычно ответ останавливают "
@@ -206,7 +240,8 @@ UPDATE_WAIT = Parameter(
     1800, ("NEXUS_UPDATE_WAIT",))
 
 # Порядок — порядок полей в форме.
-PARAMETERS = (AUTO_UPDATE, CHAT_ARCHIVE, CLAUDE_MODEL, CODEX_MODEL, AGY_MODEL, TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
+PARAMETERS = (AUTO_UPDATE, CHAT_ARCHIVE, CLAUDE_MODEL, CODEX_MODEL, AGY_MODEL, *LIMIT_REFRESH.values(),
+              TIMEOUT, COMPACT_MB, USAGE_REFRESH, STT_MODEL, STT_LANG, TG_TOKEN, UPDATE_WAIT)
 BY_NAME = {p.name: p for p in PARAMETERS}
 
 _values = {}
@@ -249,9 +284,7 @@ def initial(param, file_env=None):
                 return param.convert(raw, strict=False)
             except ValueError:
                 break  # кривое значение в .env — берём по умолчанию
-    if isinstance(param.default, dict):
-        return {k: list(v) if isinstance(v, list) else v for k, v in param.default.items()}
-    return list(param.default) if isinstance(param.default, list) else param.default
+    return deepcopy(param.default)
 
 
 def _save():

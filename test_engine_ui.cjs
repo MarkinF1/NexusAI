@@ -4,19 +4,20 @@ const fs = require('node:fs');
 const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, 'static/app.js'), 'utf8');
-const fragment = source.slice(source.indexOf('const ENGINE_STATUS ='), source.indexOf('$("#general-open").onclick = openGeneral;'));
+const fragment = source.slice(source.indexOf('function serverFormatter('), source.indexOf('function meter(')) +
+  source.slice(source.indexOf('const ENGINE_STATUS ='), source.indexOf('$("#general-open").onclick = openGeneral;'));
 
 function fixture(items) {
   const timers = [], calls = [];
   let current, replacements = 0;
   function el(tag, cls = '', text = '') {
-    return { tag, cls, textContent: text, dataset: {}, attributes: {}, children: [],
+    return { tag, cls, textContent: text, dataset: {}, attributes: {}, children: [], classList: {toggle() {}},
       setAttribute(k, v) { this.attributes[k] = v; },
       append(...nodes) { this.children.push(...nodes); },
       replaceChildren(...nodes) { this.children = [...nodes]; },
       replaceWith(node) { current = node; replacements++; } };
   }
-  const context = { Set, Map, Promise, el, models: {}, confirm: () => true, alert: () => {},
+  const context = { Set, Map, Promise, el, models: {}, me: {}, confirm: () => true, alert: () => {},
     card: null, setLevel: () => {},
     $: () => ({replaceChildren(form) { current = form.children.find(n => n.cls === 'engine-settings'); }}),
     setTimeout: (fn) => timers.push(fn),
@@ -32,7 +33,7 @@ function fixture(items) {
       return {};
     } };
   vm.createContext(context);
-  vm.runInContext(fragment + '\nglobalThis.testApi = {engineSettings, loginEngine, engineLoginDetails, installEngine, waitEngineInstall, waitEngineLogin, engineInstallWatchers, engineChecks, openGeneral, checkEngineSettings};', context);
+  vm.runInContext(fragment + '\nglobalThis.testApi = {limitRefreshField, engineSettings, loginEngine, engineLoginDetails, installEngine, waitEngineInstall, waitEngineLogin, engineInstallWatchers, engineChecks, openGeneral, checkEngineSettings};', context);
   return {context, timers, calls, api: context.testApi, setItems: (value) => items = value,
     setCurrent: (value) => current = value, current: () => current, replacements: () => replacements};
 }
@@ -220,6 +221,67 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   tabButtons[1].onclick();
   assert.equal(descendants(multiNode).find(n => n.tag === 'select').engine, updatable.engine);
   assert.deepEqual(buttons(multiNode).map(b => b.textContent), ['Обновить', 'Выйти из аккаунта', 'Проверить']);
+
+  // Drafts stay separate by weekday and by mode, and do not mutate saved settings.
+  const schedule = fixture([]);
+  schedule.context.me.server_time = {zone:'Europe/Moscow', offset:10800, label:'MSK'};
+  schedule.context.Date = class extends Date {
+    static now() { return Date.parse("2026-12-26T20:37:40Z"); }
+  };
+  const midnight = Date.parse("2026-12-26T21:05:00Z");
+  const localDates = () => vm.runInContext(
+    `[when(${midnight / 1000}), serverFileDate(${midnight}), serverReset(${midnight}), serverHour(${midnight})]`,
+    schedule.context);
+  const dates = localDates();
+  assert.match(dates[0], /27\.12\.(?:20)?26.*00:05/);
+  assert.equal(dates[1], '27.12.26');
+  assert.match(dates[2], /27\.12.*00:05/);
+  assert.equal(dates[3], '00:05');
+  schedule.context.me.server_time = {zone:'Unknown/Zone', offset:10800};
+  assert.deepEqual(localDates(), dates);
+  schedule.context.me.server_time = {zone:'Asia/Kathmandu', offset:20700};
+  assert.equal(localDates()[3], '02:50');
+  schedule.context.me.server_time = {zone:'Europe/Moscow', offset:10800, label:'MSK'};
+  const original = {enabled: false, mode: 'interval', daily: [], weekly: {}};
+  let draft;
+  const field = schedule.api.limitRefreshField(updatable, {value: original}, original, value => { draft = value; });
+  const control = type => descendants(field).find(n => n.type === type);
+  const controlButton = label => buttons(field).find(n => n.textContent === label);
+  const mode = descendants(field).find(n => n.tag === 'select');
+  const addTime = value => {
+    control('time').value = value;
+    control('time').oninput();
+    assert.equal(controlButton('Добавить').disabled, false);
+    controlButton('Добавить').onclick();
+  };
+  assert.equal(draft, null);
+  control('checkbox').checked = true;
+  control('checkbox').onchange();
+  assert.equal(mode.value, 'interval');
+  mode.value = 'weekly';
+  mode.onchange();
+  assert.equal(control('time').value, '00:37');
+  assert.equal(controlButton('Добавить').disabled, false);
+  assert.deepEqual(Object.keys(draft.weekly), []);
+  addTime('18:00');
+  assert.equal(control('time').value, '00:37');
+  addTime('06:00');
+  controlButton('Вс').onclick();
+  addTime('14:30');
+  assert.equal(JSON.stringify(draft.weekly), '{"mon":["06:00","18:00"],"sun":["14:30"]}');
+  controlButton('14:30  ×').onclick();
+  assert.equal(draft.weekly.sun, undefined);
+  mode.value = 'daily';
+  mode.onchange();
+  assert.equal(control('time').value, '00:37');
+  assert.equal(draft.daily.length, 0);
+  addTime('12:30');
+  assert.equal(JSON.stringify(draft.daily), '["12:30"]');
+  control('time').value = '12:30';
+  control('time').oninput();
+  assert.equal(controlButton('Добавить').disabled, true);
+  assert.equal(original.enabled, false);
+  assert.deepEqual(original.weekly, {});
 
   console.log('PASS: fresh per-provider checks on settings open and task completion/failure, independent results, system-driven buttons, error handling and isolated refresh');
 })().catch(error => { console.error(error); process.exitCode = 1; });

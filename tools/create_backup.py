@@ -1,7 +1,7 @@
 """Portable, versioned data backups. No application imports or AI credential reads."""
 import argparse
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime
 import fcntl
 import hashlib
 import json
@@ -258,7 +258,7 @@ def snapshot(data, target):
     chats = sum(1 for path in (target / "users").glob("*/chats/*.json")
                 if len(path.stem) == 32 and all(c in "0123456789abcdef" for c in path.stem))
     return {"format": "nexusai-data-backup", "version": 1,
-            "created_at": datetime.now(timezone.utc).isoformat(),
+            "created_at": datetime.now().astimezone().isoformat(),
             "data_directory": "data", "database": "data/nexus.db",
             "counts": {"users": user_count, "chats": chats},
             "files": sorted(entries, key=lambda item: item["path"])}
