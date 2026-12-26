@@ -1147,6 +1147,22 @@ class GeneralSettings(unittest.TestCase):
         result = asyncio.run(app.save_settings({"stt_lang": "en", "timeout": "300"}, admin))
         self.assertEqual(next(p for p in result if p["name"] == "timeout")["value"], 300)
 
+    def test_live_default_catalog(self):
+        for engine, payload in [
+            ("claude", {"type": "control_response", "response": {"response": {
+                "models": [{"value": "new-model", "displayName": "New"}]}}}),
+            ("codex", {"models": [{"slug": "new-model", "visibility": "list"},
+                                   {"slug": "private", "visibility": "hide"}]}),
+        ]:
+            with self.subTest(engine=engine), unittest.mock.patch.object(core, "_engine_env", return_value={}), \
+                    unittest.mock.patch.object(core.subprocess, "run", return_value=subprocess.CompletedProcess(
+                        [], 0, json.dumps(payload))):
+                catalog = core._cli_catalog(engine)
+                self.assertEqual([m["slug"] for m in catalog], ["new-model"])
+                with unittest.mock.patch.dict(core._engine_states, {engine: {"catalog": catalog}}), \
+                        unittest.mock.patch.object(core, "installed", return_value=True):
+                    self.assertEqual(settings.DEFAULT_MODEL[engine].convert("new-model"), "new-model")
+
     def test_codex_model(self):
         """Модель Codex — из каталога codex; новая беседа берёт модель по умолчанию своей сети."""
         with self.env():

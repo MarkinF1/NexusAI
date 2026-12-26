@@ -663,7 +663,13 @@ def rescan_and_check(engine):
     else:
         CODEX_BIN = binary
         _codex_version_cache = None
-    state = check_engine(engine)
+    with engine_auth_locks[engine]:
+        state = check_engine(engine)
+        if state.get("authorized"):
+            catalog = agy_models() if engine == "agy" else _cli_catalog(engine)
+            state["catalog"] = catalog
+            with _engine_lock:
+                _engine_states[engine]["catalog"] = catalog
     upd = installers.check_update(engine, refresh=True) if state.get("installed") else {
         "version": "", "latest_version": "", "update_available": False
     }
@@ -889,13 +895,58 @@ def _codex_catalog_file():
     return max(found, default=(0, None))[1]
 
 
+def _cli_catalog(engine):
+    """Запрашиваем каталог CLI без отправки пользовательского сообщения."""
+    try:
+        if engine == "claude":
+            command = [CLAUDE_BIN, "-p", "--input-format", "stream-json", "--output-format",
+                       "stream-json", "--verbose", "--no-session-persistence", "--safe-mode", "--tools", ""]
+            request = json.dumps({"type": "control_request", "request_id": "models",
+                                  "request": {"subtype": "initialize"}}) + "\n"
+        else:
+            command = [CODEX_BIN, "debug", "models"]
+            request = ""
+        result = subprocess.run(command, input=request, cwd=HERE, env=_engine_env(engine),
+                                text=True, capture_output=True, timeout=20, check=True)
+        if engine == "codex":
+            return _visible_codex_models(json.loads(result.stdout))
+        for line in result.stdout.splitlines():
+            event = json.loads(line)
+            if event.get("type") == "control_response":
+                items = event["response"]["response"]["models"]
+                return [{"slug": m["value"], "name": m["displayName"] or m["value"],
+                         "about": m.get("description", ""), "efforts": CLAUDE_EFFORTS}
+                        for m in items if m.get("value")]
+    except (OSError, subprocess.SubprocessError, ValueError, KeyError, TypeError, AttributeError):
+        pass
+    return []
+
+
+def _checked_catalog(engine):
+    with _engine_lock:
+        return _engine_states.get(engine, {}).get("catalog")
+
+
+def claude_models():
+    return _checked_catalog("claude") or [
+        {"slug": slug, "name": slug, "about": about, "efforts": CLAUDE_EFFORTS}
+        for slug, about in MODELS.items()]
+
+
 def codex_models():
     """Видимые модели из каталога именно той версии Codex, которую запускает сайт."""
     if not installed("codex"):
         return []
+    catalog = _checked_catalog("codex")
+    if catalog:
+        return catalog
     data = _codex_catalog_file()
     if not data:
         return []
+    return _visible_codex_models(data)
+
+
+def _visible_codex_models(data):
     listed = [m for m in data.get("models", []) if m.get("visibility") == "list"]
     listed.sort(key=lambda m: m.get("priority", 999))
     return [{"slug": m["slug"], "name": m.get("display_name") or m["slug"],
@@ -1192,8 +1243,7 @@ def agy_model_args(model, effort=""):
 
 
 def models():
-    return {"claude": [{"slug": slug, "name": slug, "about": about, "efforts": CLAUDE_EFFORTS}
-                       for slug, about in MODELS.items()],
+    return {"claude": claude_models(),
             "codex": codex_models(),
             "agy": agy_models()}
 

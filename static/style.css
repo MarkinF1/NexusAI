@@ -676,7 +676,7 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 /* Обычный участник видит свои разделы настроек без блока администратора */
 #settings:not(.admin) :is(.admin-nav, .account-nav .side-group-title) { display: none; }
 /* Общие настройки: компактные карточки в едином стиле приложения */
-.general-settings { display: block; flex: 1; margin: 0; padding: 0 24px 24px; overflow-y: auto; }
+.general-settings { display: block; flex: 1; margin: 0; padding: 0 24px 0; overflow-y: auto; }
 .general-settings > h3 { margin: 20px 0 4px; font-size: 20px; }
 .general-settings > .muted { margin: 0 0 16px; font-size: 13.5px; }
 .settings-card, .engine-settings {
@@ -730,6 +730,10 @@ dialog.wide[open] { display: flex; flex-direction: column; }
   display: grid; gap: 10px; padding: 14px;
   border: 1px solid var(--line); border-radius: var(--item-radius); background: var(--paper);
 }
+.general-settings .setting.engine-default {
+  margin-top: 12px; padding: 14px; background: var(--paper);
+  border-radius: var(--item-radius); gap: 8px;
+}
 .engine-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .engine-head strong { font-size: 15.5px; }
 .engine-state .state { font-size: 12px; font-weight: 500; color: var(--muted); padding: 2px 9px; border-radius: 99px; background: var(--soft); }
@@ -772,8 +776,9 @@ dialog.wide[open] { display: flex; flex-direction: column; }
 .general-settings .toggle .tick { display: grid; place-items: center; width: 18px; height: 18px; visibility: hidden; }
 .general-settings .toggle .tick svg { fill: none; stroke: currentColor; stroke-width: 2.2; }
 .general-settings .toggle.on .tick { visibility: visible; }
-.general-settings .save-bar { position: sticky; bottom: 0; max-width: 720px; padding: 12px 0 4px; background: var(--sheet); border-top: 1px solid var(--line); }
+.general-settings .save-bar { position: sticky; bottom: 0; max-width: 720px; padding: 12px 0; background: var(--sheet); border-top: 1px solid var(--line); }
 .general-settings .save-bar[hidden] { display: none; }
+.general-settings:has(.save-bar[hidden]) { padding-bottom: 24px; }
 .users-layout { flex: 1; display: flex; min-height: 0; }
 .users-side { width: 244px; flex: none; padding: 16px 12px; background: var(--paper); border-right: 1px solid var(--line); overflow-y: auto; }
 .account { padding: 0 6px 16px; --control-bg: var(--soft); }

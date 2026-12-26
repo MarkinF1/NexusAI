@@ -134,6 +134,11 @@ class Parameter:
         return result
 
 
+def claude_catalog():
+    import core
+    return [(m["slug"], m["name"]) for m in core.claude_models()]
+
+
 def codex_catalog():
     import core  # здесь, а не наверху: core сам импортирует настройки
     return [("", "Первая в каталоге ChatGPT")] + [(m["slug"], m["name"]) for m in core.codex_models()]
@@ -157,7 +162,7 @@ CHAT_ARCHIVE = Parameter(
     {"enabled": False, "days": [], "hours": [], "inactive_days": 30})
 CLAUDE_MODEL = Parameter(
     "claude_model", "Модель Claude по умолчанию", "С какой моделью создаются новые беседы Claude.",
-    "sonnet", ("NEXUS_MODEL",), ("opus", "sonnet", "haiku"), aliases=("model",))
+    "sonnet", ("NEXUS_MODEL",), options=claude_catalog, aliases=("model",))
 CODEX_MODEL = Parameter(
     "codex_model", "Модель ChatGPT по умолчанию",
     "С какой моделью создаются новые беседы ChatGPT.",

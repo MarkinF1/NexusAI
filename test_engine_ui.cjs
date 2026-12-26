@@ -211,11 +211,14 @@ function descendants(node) { return [node, ...node.children.flatMap(descendants)
   const multiNode = multi.api.engineSettings([
     {...base, engine: 'claude', name: 'Claude', state: 'missing', installed: false},
     updatable,
-  ]);
+  ], item => elForModel(item));
+  function elForModel(item) { return {tag: 'select', children: [], engine: item.engine}; }
+  assert.equal(descendants(multiNode).some(n => n.tag === 'select'), false);
   const tabButtons = descendants(multiNode).filter(n => n.tag === 'button' && n.attributes?.role === 'tab');
   assert.equal(tabButtons.length, 2);
   assert.deepEqual(buttons(multiNode).map(b => b.textContent), ['Установить', 'Проверить']);
   tabButtons[1].onclick();
+  assert.equal(descendants(multiNode).find(n => n.tag === 'select').engine, updatable.engine);
   assert.deepEqual(buttons(multiNode).map(b => b.textContent), ['Обновить', 'Выйти из аккаунта', 'Проверить']);
 
   console.log('PASS: fresh per-provider checks on settings open and task completion/failure, independent results, system-driven buttons, error handling and isolated refresh');

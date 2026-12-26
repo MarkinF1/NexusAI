@@ -4607,7 +4607,7 @@ async function refreshEngineSettings() {
   if (sequence !== engineRefreshSequence) return;
   const section = document.querySelector(".general-settings .engine-settings");
   // Update only this block: never discard unsaved general settings while polling.
-  if (section) section.replaceWith(engineSettings(items));
+  if (section) section.replaceWith(engineSettings(items, section.modelField));
 }
 
 function checkEngineSettings(engine) {
@@ -4891,8 +4891,16 @@ function engineStateCard(item) {
   return row;
 }
 
-function engineSettings(items) {
+function engineSettings(items, modelField) {
   const section = el("section", "engine-settings");
+  section.modelField = modelField;
+  function showEngine(panel, item) {
+    panel.replaceChildren(engineStateCard(item));
+    if (item.authorized && !item.verification_failed && !["checking", "signing_out", "authorizing",
+        "installing", "updating"].includes(item.state) && modelField) {
+      panel.append(modelField(item));
+    }
+  }
   section.append(el("h4", "", "Нейросети"),
     el("p", "muted", "Подключённые аккаунты общие для всех участников. При открытии проверяются статус и обновления CLI."));
   const prepared = items.map((raw) => {
@@ -4913,7 +4921,7 @@ function engineSettings(items) {
     if (item.state === "authorizing") waitEngineLogin(item.engine);
   }
   if (prepared.length === 1) {
-    section.append(engineStateCard(prepared[0]));
+    showEngine(section, prepared[0]);
     return section;
   }
   if (!settingsEngineTab || !prepared.some((x) => x.engine === settingsEngineTab)) {
@@ -4935,9 +4943,7 @@ function engineSettings(items) {
     }
     panel.setAttribute?.("aria-labelledby", "engine-settings-tab-" + engine);
     const chosen = prepared.find((x) => x.engine === engine) || prepared[0];
-    const cardNode = engineStateCard(chosen);
-    if (panel.replaceChildren) panel.replaceChildren(cardNode);
-    else { panel.children = [cardNode]; }
+    showEngine(panel, chosen);
   };
 
   prepared.forEach((item, i) => {
@@ -5150,7 +5156,8 @@ async function openGeneral() {
   bar.hidden = true;
 
   for (const p of list) {
-    if (p.type === "auto_update" || p.type === "chat_archive") continue;
+    if (p.type === "auto_update" || p.type === "chat_archive" ||
+        ["claude_model", "codex_model", "agy_model"].includes(p.name)) continue;
     const row = el("label", "setting");
     row.title = p.name;  // техническое имя — в подсказке, на экране русское название
     let input;
@@ -5231,11 +5238,37 @@ async function openGeneral() {
   if (updateNodes.length) form.append(makeCard("Обновление системы", updateNodes));
 
   // 2. Нейросети и обновления CLI (прямой потомок form с классом engine-settings)
-  form.append(engineSettings(engineStates));
-
-  // 3. Модели по умолчанию
-  const modelNodes = take(["claude_model", "codex_model", "agy_model"]);
-  if (modelNodes.length) form.append(makeCard("Модели по умолчанию", modelNodes, "cols-3"));
+  form.append(engineSettings(engineStates, (item) => {
+    const name = item.engine + "_model";
+    const row = el("label", "setting engine-default");
+    row.append(el("span", "setting-name", "Модель по умолчанию"));
+    const catalog = item.catalog || [];
+    if (!catalog.length) {
+      row.append(el("small", "muted", "Не удалось получить модели. Нажмите «Проверить»."));
+      return row;
+    }
+    const select = el("select");
+    const add = (value, label) => {
+      const option = el("option", "", label);
+      option.value = value;
+      select.append(option);
+      return option;
+    };
+    const value = valueOf(name);
+    if (item.engine !== "claude") add("", "Первая в каталоге " + item.name);
+    if (value && !catalog.some(m => m.slug === value)) add(value, value + " (недоступна)").disabled = true;
+    for (const model of catalog) add(model.slug, model.name);
+    select.value = value;
+    row.classList.toggle("changed", name in changed);
+    select.onchange = () => {
+      if (select.value === list.find(p => p.name === name).value) delete changed[name];
+      else changed[name] = select.value;
+      row.classList.toggle("changed", name in changed);
+      bar.hidden = !Object.keys(changed).length;
+    };
+    row.append(select);
+    return row;
+  }));
 
   // 4. Беседы и лимиты
   const chatNodes = take(["timeout", "compact_mb", "usage_refresh"]);
